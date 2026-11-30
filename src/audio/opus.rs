@@ -8,8 +8,8 @@ use opus_rs::{Application, OpusEncoder};
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Fft, FixedSync, Indexing, Resampler};
 
-use crate::pcm;
-use crate::webm::opus_tags;
+use super::pcm;
+use super::webm::opus_tags;
 
 const RATE: usize = 48_000;
 const FRAME: usize = 960;

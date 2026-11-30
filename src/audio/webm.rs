@@ -5,7 +5,7 @@ use std::path::Path;
 
 use matroska_demuxer::{Frame, MatroskaFile, TrackType};
 
-use crate::pcm::Pcm;
+use super::pcm::Pcm;
 use ogg::writing::{PacketWriteEndInfo, PacketWriter};
 
 const SERIAL: u32 = 1;
@@ -138,7 +138,7 @@ impl Pcm for OpusPcm {
 
     fn next_block(&mut self) -> Result<Option<&[i16]>, Box<dyn Error>> {
         loop {
-            crate::stop::check()?;
+            crate::cli::stop::check()?;
             if !self.track.mkv.next_frame(&mut self.frame)? {
                 return Ok(None);
             }

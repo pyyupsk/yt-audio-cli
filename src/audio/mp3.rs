@@ -8,7 +8,7 @@ use mp3lame_encoder::{
     Bitrate, Builder, FlushNoGap, InterleavedPcm, MonoPcm, Quality, max_required_buffer_size,
 };
 
-use crate::pcm;
+use super::pcm;
 
 /// Encodes a WebM (Opus) or M4A (AAC) file. `kbps` rounds down to the nearest MP3 bitrate.
 pub fn encode(

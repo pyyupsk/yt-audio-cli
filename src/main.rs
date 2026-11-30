@@ -1,13 +1,7 @@
-mod download;
-mod filename;
-mod mp3;
-mod mp4;
-mod opus;
-mod pcm;
-mod retry;
-mod stop;
-mod ui;
-mod webm;
+mod audio;
+mod cli;
+mod net;
+mod utils;
 mod youtube;
 
 use std::collections::HashSet;
@@ -21,8 +15,14 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, ValueEnum};
-use retry::retry;
 use ureq::Agent;
+
+use audio::{mp3, mp4, opus, pcm, webm};
+use cli::{progress, stop};
+use net::download;
+use net::retry::retry;
+use utils::filename;
+use youtube::{player, playlist, url};
 
 /// Save audio from YouTube.
 #[derive(Parser)]
@@ -174,11 +174,11 @@ fn main() -> ExitCode {
                     }
 
                     match save(&agent, input, &cli) {
-                        Ok(Some(path)) => ui::output(path.display()),
+                        Ok(Some(path)) => progress::output(path.display()),
                         Ok(None) => {}
                         Err(_) if stop::requested() => {}
                         Err(e) => {
-                            ui::note(format!("error: {input}: {e}"));
+                            progress::note(format!("error: {input}: {e}"));
                             failed.store(true, Ordering::Relaxed);
                         }
                     }
@@ -188,7 +188,7 @@ fn main() -> ExitCode {
     });
 
     if stop::requested() {
-        ui::note("stopped by Ctrl-C");
+        progress::note("stopped by Ctrl-C");
         return ExitCode::from(130);
     }
     if failed.into_inner() {
@@ -212,18 +212,18 @@ fn unique(inputs: Vec<String>) -> Vec<String> {
     let mut seen = HashSet::new();
     inputs
         .into_iter()
-        .filter(|input| seen.insert(youtube::video_id(input).unwrap_or(input).to_owned()))
+        .filter(|input| seen.insert(url::video_id(input).unwrap_or(input).to_owned()))
         .collect()
 }
 
 /// A playlist URL becomes one URL per video. A Mix (`list=RD...`) is generated per viewer, so only its video is kept.
 fn expand(agent: &Agent, input: &str, retries: u8) -> Result<Vec<String>, Box<dyn Error>> {
-    let Some(list) = youtube::playlist_id(input) else {
+    let Some(list) = url::playlist_id(input) else {
         return Ok(vec![input.to_owned()]);
     };
 
     if list.starts_with("RD") {
-        if youtube::video_id(input).is_none() {
+        if url::video_id(input).is_none() {
             return Err("YouTube Mixes are not supported, use a video or playlist URL".into());
         }
         eprintln!("note: {input}: saving only the video, YouTube Mixes are not supported");
@@ -233,7 +233,7 @@ fn expand(agent: &Agent, input: &str, retries: u8) -> Result<Vec<String>, Box<dy
     let ids = retry(
         retries,
         Duration::from_secs(1),
-        || youtube::playlist(agent, list),
+        || playlist::playlist(agent, list),
         |note| eprintln!("{note}"),
     )?;
     eprintln!("playlist {list}: {} videos", ids.len());
@@ -277,12 +277,12 @@ fn save(agent: &Agent, input: &str, cli: &Cli) -> Result<Option<PathBuf>, Box<dy
     }
 
     let (itags, ext) = cli.format.stream();
-    let id = youtube::video_id(input).ok_or("not a YouTube video URL or a .webm/.m4a file")?;
+    let id = url::video_id(input).ok_or("not a YouTube video URL or a .webm/.m4a file")?;
     let audio = retry(
         cli.retries,
         Duration::from_secs(1),
-        || youtube::audio(agent, id, itags),
-        ui::note,
+        || player::audio(agent, id, itags),
+        progress::note,
     )?;
     let output = cli
         .output
@@ -301,7 +301,7 @@ fn save(agent: &Agent, input: &str, cli: &Cli) -> Result<Option<PathBuf>, Box<dy
     };
     let stream_ext = if audio.itag == 140 { "m4a" } else { "webm" };
     if audio.itag == 140 && matches!(cli.format, Format::Opus) {
-        ui::note(format!(
+        progress::note(format!(
             "note: {input}: no Opus stream, re-encoding AAC to Opus"
         ));
     }
@@ -328,7 +328,7 @@ fn save(agent: &Agent, input: &str, cli: &Cli) -> Result<Option<PathBuf>, Box<dy
 fn skip(output: &Path, force: bool) -> bool {
     let skip = !force && output.exists();
     if skip {
-        ui::note(format!(
+        progress::note(format!(
             "skip: {} already exists, use --force to replace it",
             output.display()
         ));

@@ -3,8 +3,8 @@ use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
 
-use crate::mp4::AacPcm;
-use crate::webm::OpusPcm;
+use super::mp4::AacPcm;
+use super::webm::OpusPcm;
 
 pub trait Pcm {
     fn channels(&self) -> usize;

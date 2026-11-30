@@ -8,9 +8,10 @@ use console::Term;
 use indicatif::{ProgressBar, ProgressStyle};
 use ureq::Agent;
 
-use crate::retry::retry;
-use crate::youtube::USER_AGENT;
-use crate::{stop, ui};
+use super::retry::retry;
+use crate::cli::progress;
+use crate::cli::stop;
+use crate::youtube::client::USER_AGENT;
 
 // YouTube throttles single requests for a whole stream, so read it in ranges.
 const CHUNK: u64 = 10_000_000;
@@ -32,7 +33,7 @@ pub fn fetch(
     } else {
         "{wide_msg} [{bar:25}] {bytes}/{total_bytes} {bytes_per_sec} {eta}"
     };
-    let bar = ui::BARS
+    let bar = progress::BARS
         .add(ProgressBar::new(size))
         .with_style(ProgressStyle::with_template(template)?)
         .with_message(label.to_owned());
@@ -57,7 +58,7 @@ fn fetch_ranges(
             retries,
             Duration::from_secs(1),
             || read_range(agent, url, size, &mut at, &mut file, bar),
-            ui::note,
+            progress::note,
         )?;
     }
     file.flush()?;

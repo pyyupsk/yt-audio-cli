@@ -11,7 +11,7 @@ use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::default::codecs::AacDecoder;
 use symphonia::default::formats::IsoMp4Reader;
 
-use crate::pcm::Pcm;
+use super::pcm::Pcm;
 
 pub fn to_aac(input: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
     let source = Box::new(File::open(input)?);
@@ -106,7 +106,7 @@ impl Pcm for AacPcm {
 
     fn next_block(&mut self) -> Result<Option<&[i16]>, Box<dyn Error>> {
         loop {
-            crate::stop::check()?;
+            crate::cli::stop::check()?;
             let Some(packet) = self.mp4.next_packet()? else {
                 return Ok(None);
             };
