@@ -28,6 +28,10 @@ struct Cli {
     /// Folder for saved files.
     #[arg(short, long, value_name = "DIR", default_value = ".")]
     output: PathBuf,
+
+    /// Download even if the file exists.
+    #[arg(short = 'F', long)]
+    force: bool,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -62,7 +66,7 @@ fn main() -> ExitCode {
 
     let mut failed = false;
     for input in &cli.urls {
-        match save(&agent, input, cli.format, &cli.output) {
+        match save(&agent, input, &cli) {
             Ok(Some(path)) => println!("{}", path.display()),
             Ok(None) => {}
             Err(e) => {
@@ -80,12 +84,7 @@ fn main() -> ExitCode {
 }
 
 /// Returns `None` when the output file already exists.
-fn save(
-    agent: &Agent,
-    input: &str,
-    format: Format,
-    dir: &Path,
-) -> Result<Option<PathBuf>, Box<dyn Error>> {
+fn save(agent: &Agent, input: &str, cli: &Cli) -> Result<Option<PathBuf>, Box<dyn Error>> {
     let path = Path::new(input);
     if path.is_file() {
         let ext = match path.extension().and_then(|e| e.to_str()) {
@@ -94,17 +93,22 @@ fn save(
             _ => return Err("local file must be .webm or .m4a".into()),
         };
         let name = path.file_stem().ok_or("local file has no name")?;
-        let output = dir.join(name).with_extension(ext);
+        let output = cli.output.join(name).with_extension(ext);
+        if skip(&output, cli.force) {
+            return Ok(None);
+        }
+
         remux(path, &output)?;
         return Ok(Some(output));
     }
 
-    let (itag, stream_ext, ext) = format.stream();
+    let (itag, stream_ext, ext) = cli.format.stream();
     let id = youtube::video_id(input).ok_or("not a YouTube video URL or a .webm/.m4a file")?;
     let audio = youtube::audio(agent, id, itag)?;
-    let output = dir.join(format!("{}.{ext}", filename::sanitize(&audio.title)));
-    if output.exists() {
-        eprintln!("skip: {} already exists", output.display());
+    let output = cli
+        .output
+        .join(format!("{}.{ext}", filename::sanitize(&audio.title)));
+    if skip(&output, cli.force) {
         return Ok(None);
     }
 
@@ -115,6 +119,18 @@ fn save(
     result?;
 
     Ok(Some(output))
+}
+
+fn skip(output: &Path, force: bool) -> bool {
+    let skip = !force && output.exists();
+    if skip {
+        eprintln!(
+            "skip: {} already exists, use --force to replace it",
+            output.display()
+        );
+    }
+
+    skip
 }
 
 fn remux(input: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
