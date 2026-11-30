@@ -113,8 +113,8 @@ fn save(agent: &Agent, input: &str, cli: &Cli) -> Result<Option<PathBuf>, Box<dy
     }
 
     let temp = std::env::temp_dir().join(format!("yt-audio-cli-{id}.{stream_ext}"));
-    let result =
-        download::fetch(agent, &audio.url, audio.size, &temp).and_then(|()| remux(&temp, &output));
+    let result = download::fetch(agent, &audio.url, audio.size, &temp, &audio.title)
+        .and_then(|()| remux(&temp, &output));
     let _ = fs::remove_file(&temp);
     result?;
 
