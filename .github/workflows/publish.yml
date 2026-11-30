@@ -16,10 +16,19 @@ jobs:
             target: x86_64-unknown-linux-musl
             manylinux: musllinux_1_2
             runs: true
-          - os: ubuntu-latest
+          - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
             manylinux: musllinux_1_2
-            runs: false
+            runs: true
+          # pip on glibc Linux only installs manylinux wheels.
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            manylinux: "2_17"
+            runs: true
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            manylinux: "2_17"
+            runs: true
           - os: macos-latest
             target: aarch64-apple-darwin
             manylinux: auto
