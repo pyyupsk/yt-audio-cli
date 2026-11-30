@@ -7,7 +7,14 @@ description = "Save audio from YouTube as opus, aac, mp3 or wav, without yt-dlp 
 repository = "https://github.com/pyyupsk/yt-audio-cli"
 keywords = ["youtube", "audio", "download", "opus", "mp3"]
 categories = ["command-line-utilities", "multimedia::audio"]
-include = ["src/**/*.rs", "tests/fixtures/*", "LICENSE", "Cargo.lock"]
+include = [
+    "src/**/*.rs",
+    "tests/fixtures/*",
+    "LICENSE",
+    "README.md",
+    "Cargo.lock",
+]
+readme = "README.md"
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }

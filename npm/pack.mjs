@@ -54,5 +54,8 @@ write(
     engines: { node: ">=18" },
     optionalDependencies: Object.fromEntries(Object.keys(targets).map((p) => [`${name}-${p}`, version])),
   },
-  [[join(root, "npm/bin/yt-audio-cli.js"), "bin/yt-audio-cli.js"]],
+  [
+    [join(root, "npm/bin/yt-audio-cli.js"), "bin/yt-audio-cli.js"],
+    [join(root, "README.md"), "README.md"],
+  ],
 );

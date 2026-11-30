@@ -5,6 +5,7 @@ build-backend = "maturin"
 [project]
 name = "yt-audio-cli"
 description = "Save audio from YouTube"
+readme = "README.md"
 license = "MIT"
 requires-python = ">=3.8"
 dynamic = ["version"]
