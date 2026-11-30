@@ -1,0 +1,77 @@
+name: Publish
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            manylinux: musllinux_1_2
+            runs: true
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-musl
+            manylinux: musllinux_1_2
+            runs: false
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            manylinux: auto
+            runs: true
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            manylinux: auto
+            runs: true
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            manylinux: auto
+            runs: true
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux }}
+          args: --release --locked --out dist
+      - name: Collect the binary
+        shell: bash
+        run: |
+          ext=""
+          if [ "${{ runner.os }}" = Windows ]; then ext=.exe; fi
+          cp "target/${{ matrix.target }}/release/yt-audio-cli$ext" "dist/yt-audio-cli-${{ matrix.target }}$ext"
+      - name: Try the binary
+        if: matrix.runs
+        shell: bash
+        run: |
+          bin=$(ls dist/yt-audio-cli-${{ matrix.target }}*)
+          "$bin" --version
+          "$bin" -o out tests/fixtures/alarm.webm tests/fixtures/alarm.m4a
+          ls out/alarm.opus out/alarm.aac
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-${{ matrix.target }}
+          path: dist/*
+
+  sdist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          command: sdist
+          args: --out dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sdist
+          path: dist/*.tar.gz
