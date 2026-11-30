@@ -35,3 +35,12 @@ pedantic = { level = "warn", priority = -1 }
 
 [profile.release]
 strip = true
+
+# cargo binstall downloads the GitHub release archive instead of compiling.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }{ archive-suffix }"
+bin-dir = "{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-fmt = "zip"
