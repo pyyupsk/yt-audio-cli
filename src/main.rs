@@ -1,45 +1,87 @@
+mod download;
+mod filename;
 mod mp4;
 mod webm;
+mod youtube;
 
-use std::path::PathBuf;
+use std::error::Error;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::Parser;
+use ureq::Agent;
+
+const OPUS_ITAG: u64 = 251;
 
 /// Save audio from YouTube.
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
-    /// WebM file with Opus audio, or M4A file with AAC audio.
-    input: PathBuf,
+    /// YouTube video URLs.
+    #[arg(required = true)]
+    urls: Vec<String>,
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let ext = cli.input.extension().and_then(|e| e.to_str());
+    let agent: Agent = Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_per_read(Some(Duration::from_secs(30)))
+        .timeout_per_write(Some(Duration::from_secs(30)))
+        .build()
+        .into();
 
-    let (output, result) = match ext {
-        Some("webm") => {
-            let output = cli.input.with_extension("opus");
-            let result = webm::to_opus(&cli.input, &output);
-            (output, result)
+    let mut failed = false;
+    for input in &cli.urls {
+        match save(&agent, input) {
+            Ok(Some(path)) => println!("{}", path.display()),
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!("error: {input}: {e}");
+                failed = true;
+            }
         }
-        Some("m4a") => {
-            let output = cli.input.with_extension("aac");
-            let result = mp4::to_aac(&cli.input, &output);
-            (output, result)
-        }
-        _ => (
-            cli.input.clone(),
-            Err("input must be a .webm or .m4a file".into()),
-        ),
-    };
-
-    if let Err(e) = result {
-        eprintln!("error: {e}");
-        return ExitCode::FAILURE;
     }
 
-    println!("{}", output.display());
-    ExitCode::SUCCESS
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// Returns `None` when the output file already exists.
+fn save(agent: &Agent, input: &str) -> Result<Option<PathBuf>, Box<dyn Error>> {
+    let path = Path::new(input);
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("webm") if path.is_file() => {
+            let output = path.with_extension("opus");
+            webm::to_opus(path, &output)?;
+            return Ok(Some(output));
+        }
+        Some("m4a") if path.is_file() => {
+            let output = path.with_extension("aac");
+            mp4::to_aac(path, &output)?;
+            return Ok(Some(output));
+        }
+        _ => {}
+    }
+
+    let id = youtube::video_id(input).ok_or("not a YouTube video URL or a .webm/.m4a file")?;
+    let audio = youtube::audio(agent, id, OPUS_ITAG)?;
+    let output = PathBuf::from(format!("{}.opus", filename::sanitize(&audio.title)));
+    if output.exists() {
+        eprintln!("skip: {} already exists", output.display());
+        return Ok(None);
+    }
+
+    let temp = std::env::temp_dir().join(format!("yt-audio-cli-{id}.webm"));
+    let result = download::fetch(agent, &audio.url, audio.size, &temp)
+        .and_then(|()| webm::to_opus(&temp, &output));
+    let _ = fs::remove_file(&temp);
+    result?;
+
+    Ok(Some(output))
 }
