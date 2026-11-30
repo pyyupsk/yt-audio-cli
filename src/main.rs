@@ -35,6 +35,10 @@ struct Cli {
     #[arg(short = 'F', long)]
     force: bool,
 
+    /// Do not write title and artist tags.
+    #[arg(long)]
+    no_metadata: bool,
+
     /// Retries per failed download, 0-10.
     #[arg(short, long, value_name = "N", default_value_t = 3, value_parser = clap::value_parser!(u8).range(0..=10))]
     retries: u8,
@@ -104,7 +108,7 @@ fn save(agent: &Agent, input: &str, cli: &Cli) -> Result<Option<PathBuf>, Box<dy
             return Ok(None);
         }
 
-        write_to(&output, |part| remux(path, part))?;
+        write_to(&output, |part| remux(path, part, &[]))?;
         return Ok(Some(output));
     }
 
@@ -123,6 +127,14 @@ fn save(agent: &Agent, input: &str, cli: &Cli) -> Result<Option<PathBuf>, Box<dy
         return Ok(None);
     }
 
+    let tags = if cli.no_metadata {
+        vec![]
+    } else {
+        vec![
+            ("TITLE", audio.title.as_str()),
+            ("ARTIST", audio.author.as_str()),
+        ]
+    };
     let temp = std::env::temp_dir().join(format!("yt-audio-cli-{id}.{stream_ext}"));
     let result = download::fetch(
         agent,
@@ -132,7 +144,7 @@ fn save(agent: &Agent, input: &str, cli: &Cli) -> Result<Option<PathBuf>, Box<dy
         &audio.title,
         cli.retries,
     )
-    .and_then(|()| write_to(&output, |part| remux(&temp, part)));
+    .and_then(|()| write_to(&output, |part| remux(&temp, part, &tags)));
     let _ = fs::remove_file(&temp);
     result?;
 
@@ -166,10 +178,11 @@ fn write_to(
     result
 }
 
-fn remux(input: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
+/// AAC in ADTS has no place for tags, so `tags` only apply to Opus.
+fn remux(input: &Path, output: &Path, tags: &[(&str, &str)]) -> Result<(), Box<dyn Error>> {
     if input.extension().is_some_and(|e| e == "m4a") {
         mp4::to_aac(input, output)
     } else {
-        webm::to_opus(input, output)
+        webm::to_opus(input, output, tags)
     }
 }

@@ -7,6 +7,7 @@ pub const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) App
 
 pub struct Audio {
     pub title: String,
+    pub author: String,
     pub url: String,
     pub size: u64,
 }
@@ -89,6 +90,10 @@ pub fn audio(agent: &Agent, id: &str, itag: u64) -> Result<Audio, Box<dyn Error>
         title: player["videoDetails"]["title"]
             .as_str()
             .unwrap_or(id)
+            .to_owned(),
+        author: player["videoDetails"]["author"]
+            .as_str()
+            .unwrap_or_default()
             .to_owned(),
         url: url.to_owned(),
         size,

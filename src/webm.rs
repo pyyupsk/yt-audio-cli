@@ -8,7 +8,8 @@ use ogg::writing::{PacketWriteEndInfo, PacketWriter};
 
 const SERIAL: u32 = 1;
 
-pub fn to_opus(input: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
+/// `tags` are Vorbis comments such as `("TITLE", "...")`.
+pub fn to_opus(input: &Path, output: &Path, tags: &[(&str, &str)]) -> Result<(), Box<dyn Error>> {
     let mut mkv = MatroskaFile::open(BufReader::new(File::open(input)?))?;
     let track = mkv
         .tracks()
@@ -38,7 +39,7 @@ pub fn to_opus(input: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
 
     let mut ogg = PacketWriter::new(BufWriter::new(File::create(output)?));
     ogg.write_packet(head, SERIAL, PacketWriteEndInfo::EndPage, 0)?;
-    ogg.write_packet(opus_tags(), SERIAL, PacketWriteEndInfo::EndPage, 0)?;
+    ogg.write_packet(opus_tags(tags)?, SERIAL, PacketWriteEndInfo::EndPage, 0)?;
 
     // The last packet is held back so it can end the stream with a trimmed granule.
     let mut granule = 0;
@@ -64,16 +65,24 @@ pub fn to_opus(input: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn opus_tags() -> Vec<u8> {
+/// RFC 7845 section 5.2.
+fn opus_tags(tags: &[(&str, &str)]) -> Result<Vec<u8>, Box<dyn Error>> {
     let vendor = concat!("yt-audio-cli ", env!("CARGO_PKG_VERSION"));
+    let mut out = b"OpusTags".to_vec();
+    push_string(&mut out, vendor)?;
+    out.extend_from_slice(&u32::try_from(tags.len())?.to_le_bytes());
 
-    [
-        b"OpusTags".as_slice(),
-        &u32::try_from(vendor.len()).unwrap().to_le_bytes(),
-        vendor.as_bytes(),
-        &0u32.to_le_bytes(),
-    ]
-    .concat()
+    for (key, value) in tags {
+        push_string(&mut out, &format!("{key}={value}"))?;
+    }
+    Ok(out)
+}
+
+fn push_string(out: &mut Vec<u8>, s: &str) -> Result<(), Box<dyn Error>> {
+    out.extend_from_slice(&u32::try_from(s.len())?.to_le_bytes());
+    out.extend_from_slice(s.as_bytes());
+
+    Ok(())
 }
 
 /// Samples at 48 kHz in one Opus packet, from its TOC byte (RFC 6716 section 3.1).
@@ -116,7 +125,12 @@ mod tests {
         let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/alarm.webm");
         let output = std::env::temp_dir().join("yt-audio-cli-test-alarm.opus");
 
-        to_opus(&input, &output).unwrap();
+        to_opus(
+            &input,
+            &output,
+            &[("TITLE", "Free Alarm Sound"), ("ARTIST", "TimerTube")],
+        )
+        .unwrap();
 
         let mut reader = PacketReader::new(BufReader::new(File::open(&output).unwrap()));
         let head = reader.read_packet().unwrap().unwrap();
@@ -130,6 +144,7 @@ mod tests {
 
         assert!(head.data.starts_with(b"OpusHead"));
         assert!(tags.data.starts_with(b"OpusTags"));
+        assert!(tags.data.ends_with(b"\x10\0\0\0ARTIST=TimerTube"));
         assert!(last.last_in_stream());
         assert_eq!(last.absgp_page() - pre_skip, 411_528);
     }
