@@ -92,54 +92,90 @@ pub fn to_opus(input: &Path, output: &Path, tags: &[(&str, &str)]) -> Result<(),
     Ok(())
 }
 
-/// Decodes to 16-bit PCM at 48 kHz.
-pub fn to_wav(input: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
-    const MAX_FRAME: usize = 5760;
+const MAX_FRAME: usize = 5760;
 
-    let OpusTrack {
-        mut mkv,
-        number,
-        head,
-        pre_skip,
-        end,
-    } = open(input)?;
-    let channels = usize::from(head[9]);
-    if !(1..=2).contains(&channels) {
-        return Err("only mono and stereo Opus can be decoded".into());
+/// Decodes the Opus track to interleaved 16-bit samples at 48 kHz, without pre-skip and end padding.
+pub struct Pcm {
+    track: OpusTrack,
+    opus: opus_rs::OpusDecoder,
+    channels: usize,
+    position: u64,
+    frame: Frame,
+    decoded: Vec<f32>,
+    block: Vec<i16>,
+}
+
+impl Pcm {
+    pub fn open(input: &Path) -> Result<Self, Box<dyn Error>> {
+        let track = open(input)?;
+        let channels = usize::from(track.head[9]);
+        if !(1..=2).contains(&channels) {
+            return Err("only mono and stereo Opus can be decoded".into());
+        }
+
+        Ok(Pcm {
+            track,
+            opus: opus_rs::OpusDecoder::new(48_000, channels)?,
+            channels,
+            position: 0,
+            frame: Frame::default(),
+            decoded: vec![0.0; MAX_FRAME * channels],
+            block: Vec::new(),
+        })
     }
 
-    let mut opus = opus_rs::OpusDecoder::new(48_000, channels)?;
+    pub fn channels(&self) -> usize {
+        self.channels
+    }
+
+    pub fn next_block(&mut self) -> Result<Option<&[i16]>, Box<dyn Error>> {
+        loop {
+            if !self.track.mkv.next_frame(&mut self.frame)? {
+                return Ok(None);
+            }
+            if self.frame.track != self.track.number {
+                continue;
+            }
+
+            let decoded = self
+                .opus
+                .decode(&self.frame.data, MAX_FRAME, &mut self.decoded)?;
+            let position = self.position;
+            let offset = |limit: u64| {
+                usize::try_from(limit.saturating_sub(position)).map_or(decoded, |n| n.min(decoded))
+            };
+            let from = offset(self.track.pre_skip);
+            let to = offset(self.track.end.unwrap_or(u64::MAX)).max(from);
+            self.position += decoded as u64;
+
+            self.block.clear();
+            self.block.extend(
+                self.decoded[from * self.channels..to * self.channels]
+                    .iter()
+                    .map(|s| to_i16(*s)),
+            );
+            return Ok(Some(&self.block));
+        }
+    }
+}
+
+pub fn to_wav(input: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
+    let mut pcm = Pcm::open(input)?;
+    let channels = pcm.channels();
     let mut out = BufWriter::new(File::create(output)?);
     out.write_all(&wav_header(channels, 0)?)?;
 
-    let end = end.unwrap_or(u64::MAX);
-    let mut pcm = vec![0f32; MAX_FRAME * channels];
+    let mut samples = 0;
     let mut bytes = Vec::new();
-    let mut position = 0;
-    let mut written = 0;
-    let mut frame = Frame::default();
-    while mkv.next_frame(&mut frame)? {
-        if frame.track != number {
-            continue;
-        }
-
-        let decoded = opus.decode(&frame.data, MAX_FRAME, &mut pcm)?;
-        let offset = |limit: u64| {
-            usize::try_from(limit.saturating_sub(position)).map_or(decoded, |n| n.min(decoded))
-        };
-        let (from, to) = (offset(pre_skip), offset(end));
+    while let Some(block) = pcm.next_block()? {
         bytes.clear();
-        for sample in &pcm[from * channels..to.max(from) * channels] {
-            bytes.extend_from_slice(&to_i16(*sample).to_le_bytes());
-        }
-
+        bytes.extend(block.iter().flat_map(|s| s.to_le_bytes()));
         out.write_all(&bytes)?;
-        written += to.saturating_sub(from) as u64;
-        position += decoded as u64;
+        samples += block.len() as u64;
     }
 
     out.seek(SeekFrom::Start(0))?;
-    out.write_all(&wav_header(channels, written)?)?;
+    out.write_all(&wav_header(channels, samples / channels as u64)?)?;
     out.flush()?;
 
     Ok(())

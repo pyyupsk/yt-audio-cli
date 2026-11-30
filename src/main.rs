@@ -1,5 +1,6 @@
 mod download;
 mod filename;
+mod mp3;
 mod mp4;
 mod retry;
 mod webm;
@@ -35,6 +36,14 @@ struct Cli {
     #[arg(short = 'F', long)]
     force: bool,
 
+    /// mp3 quality.
+    #[arg(short, long, value_name = "PRESET", value_enum, default_value_t = Quality::Best)]
+    quality: Quality,
+
+    /// mp3 bitrate, 32-320, overrides --quality.
+    #[arg(long, value_name = "KBPS", value_parser = clap::value_parser!(u16).range(32..=320))]
+    bitrate: Option<u16>,
+
     /// Do not write title and artist tags.
     #[arg(long)]
     no_metadata: bool,
@@ -48,7 +57,15 @@ struct Cli {
 enum Format {
     Opus,
     Aac,
+    Mp3,
     Wav,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Quality {
+    Best,
+    Good,
+    Small,
 }
 
 impl Format {
@@ -57,19 +74,22 @@ impl Format {
         match self {
             Format::Opus => (251, "webm", "opus"),
             Format::Aac => (140, "m4a", "aac"),
+            Format::Mp3 => (251, "webm", "mp3"),
             Format::Wav => (251, "webm", "wav"),
         }
     }
 
-    /// AAC in ADTS and WAV have no place for tags, so `tags` only apply to Opus.
+    /// AAC in ADTS and WAV have no place for tags, so `tags` only apply to Opus and MP3.
     fn convert(
         self,
         input: &Path,
         output: &Path,
+        kbps: u16,
         tags: &[(&str, &str)],
     ) -> Result<(), Box<dyn Error>> {
         match self {
             Format::Opus => webm::to_opus(input, output, tags),
+            Format::Mp3 => mp3::from_webm(input, output, kbps, tags),
             Format::Aac => mp4::to_aac(input, output),
             Format::Wav => webm::to_wav(input, output),
         }
@@ -110,6 +130,17 @@ fn main() -> ExitCode {
 }
 
 /// Returns `None` when the output file already exists.
+impl Cli {
+    /// Same presets as v0.2.3.
+    fn mp3_kbps(&self) -> u16 {
+        self.bitrate.unwrap_or(match self.quality {
+            Quality::Best => 320,
+            Quality::Good => 192,
+            Quality::Small => 128,
+        })
+    }
+}
+
 fn save(agent: &Agent, input: &str, cli: &Cli) -> Result<Option<PathBuf>, Box<dyn Error>> {
     let path = Path::new(input);
     if path.is_file() {
@@ -125,7 +156,7 @@ fn save(agent: &Agent, input: &str, cli: &Cli) -> Result<Option<PathBuf>, Box<dy
             return Ok(None);
         }
 
-        write_to(&output, |part| format.convert(path, part, &[]))?;
+        write_to(&output, |part| format.convert(path, part, 0, &[]))?;
         return Ok(Some(output));
     }
 
@@ -161,7 +192,11 @@ fn save(agent: &Agent, input: &str, cli: &Cli) -> Result<Option<PathBuf>, Box<dy
         &audio.title,
         cli.retries,
     )
-    .and_then(|()| write_to(&output, |part| cli.format.convert(&temp, part, &tags)));
+    .and_then(|()| {
+        write_to(&output, |part| {
+            cli.format.convert(&temp, part, cli.mp3_kbps(), &tags)
+        })
+    });
     let _ = fs::remove_file(&temp);
     result?;
 
