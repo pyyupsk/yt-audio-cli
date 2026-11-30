@@ -25,11 +25,16 @@ pub fn to_opus(input: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
     }
 
     let pre_skip = u64::from(u16::from_le_bytes([head[10], head[11]]));
-    let scale = mkv.info().timestamp_scale().get() as f64;
+    let scale = mkv.info().timestamp_scale().get();
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
     let end = mkv
         .info()
         .duration()
-        .map(|d| pre_skip + (d * scale * 48e-6).round() as u64);
+        .map(|d| pre_skip + (d * scale as f64 * 48e-6).round() as u64);
 
     let mut ogg = PacketWriter::new(BufWriter::new(File::create(output)?));
     ogg.write_packet(head, SERIAL, PacketWriteEndInfo::EndPage, 0)?;
@@ -64,7 +69,7 @@ fn opus_tags() -> Vec<u8> {
 
     [
         b"OpusTags".as_slice(),
-        &(vendor.len() as u32).to_le_bytes(),
+        &u32::try_from(vendor.len()).unwrap().to_le_bytes(),
         vendor.as_bytes(),
         &0u32.to_le_bytes(),
     ]
