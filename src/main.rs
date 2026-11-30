@@ -6,6 +6,7 @@ mod retry;
 mod webm;
 mod youtube;
 
+use std::collections::HashSet;
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,8 +22,11 @@ use ureq::Agent;
 #[command(version)]
 struct Cli {
     /// YouTube video or playlist URLs.
-    #[arg(required = true)]
     urls: Vec<String>,
+
+    /// Text file with one URL per line.
+    #[arg(short, long, value_name = "FILE")]
+    batch: Option<PathBuf>,
 
     /// Audio format.
     #[arg(short, long, value_enum, default_value_t = Format::Opus)]
@@ -98,6 +102,22 @@ impl Format {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let mut urls = Vec::new();
+    if let Some(path) = &cli.batch {
+        match fs::read_to_string(path) {
+            Ok(text) => urls.extend(batch_urls(&text)),
+            Err(e) => {
+                eprintln!("error: {}: {e}", path.display());
+                return ExitCode::from(2);
+            }
+        }
+    }
+    urls.extend(cli.urls.iter().cloned());
+    if urls.is_empty() {
+        eprintln!("error: no URLs, give them as arguments or with --batch FILE");
+        return ExitCode::from(2);
+    }
+
     let agent: Agent = Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_per_read(Some(Duration::from_secs(30)))
@@ -112,7 +132,7 @@ fn main() -> ExitCode {
 
     let mut failed = false;
     let mut inputs = Vec::new();
-    for input in &cli.urls {
+    for input in &urls {
         match expand(&agent, input, cli.retries) {
             Ok(items) => inputs.extend(items),
             Err(e) => {
@@ -120,6 +140,12 @@ fn main() -> ExitCode {
                 failed = true;
             }
         }
+    }
+
+    let count = inputs.len();
+    let inputs = unique(inputs);
+    if inputs.len() < count {
+        eprintln!("skip: {} duplicate URLs", count - inputs.len());
     }
 
     for input in &inputs {
@@ -141,6 +167,23 @@ fn main() -> ExitCode {
 }
 
 /// Returns `None` when the output file already exists.
+/// Same rules as v0.2.3: one URL per line, blank lines and lines starting with `#` are skipped.
+fn batch_urls(text: &str) -> impl Iterator<Item = String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(str::to_owned)
+}
+
+/// Keeps the first URL of each video, so the same video in two forms is saved once.
+fn unique(inputs: Vec<String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    inputs
+        .into_iter()
+        .filter(|input| seen.insert(youtube::video_id(input).unwrap_or(input).to_owned()))
+        .collect()
+}
+
 /// A playlist URL becomes one URL per video. A Mix (`list=RD...`) is generated per viewer, so only its video is kept.
 fn expand(agent: &Agent, input: &str, retries: u8) -> Result<Vec<String>, Box<dyn Error>> {
     let Some(list) = youtube::playlist_id(input) else {
@@ -267,4 +310,44 @@ fn write_to(
         let _ = fs::remove_file(&part);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_batch_file_lines() {
+        let text = "# list\n\nhttps://youtu.be/E-TVrIwwmpc\n  https://youtu.be/kJQP7kiw5Fk  \n  # indented comment\n";
+
+        assert_eq!(
+            batch_urls(text).collect::<Vec<_>>(),
+            [
+                "https://youtu.be/E-TVrIwwmpc",
+                "https://youtu.be/kJQP7kiw5Fk"
+            ]
+        );
+    }
+
+    #[test]
+    fn removes_the_same_video_in_another_form() {
+        let inputs = [
+            "https://youtu.be/E-TVrIwwmpc",
+            "https://www.youtube.com/watch?v=E-TVrIwwmpc&t=3",
+            "alarm.webm",
+            "alarm.webm",
+            "https://youtu.be/kJQP7kiw5Fk",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+
+        assert_eq!(
+            unique(inputs),
+            [
+                "https://youtu.be/E-TVrIwwmpc",
+                "alarm.webm",
+                "https://youtu.be/kJQP7kiw5Fk"
+            ]
+        );
+    }
 }
