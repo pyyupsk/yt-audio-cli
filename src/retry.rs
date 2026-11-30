@@ -45,7 +45,23 @@ fn retryable(e: &(dyn Error + 'static)) -> bool {
         };
     }
 
-    e.is::<io::Error>()
+    // Plain io errors also come from writing files, so only network kinds are retried.
+    e.downcast_ref::<io::Error>().is_some_and(|e| {
+        matches!(
+            e.kind(),
+            io::ErrorKind::ConnectionReset
+                | io::ErrorKind::ConnectionAborted
+                | io::ErrorKind::ConnectionRefused
+                | io::ErrorKind::NotConnected
+                | io::ErrorKind::BrokenPipe
+                | io::ErrorKind::TimedOut
+                | io::ErrorKind::UnexpectedEof
+                | io::ErrorKind::Interrupted
+                | io::ErrorKind::NetworkDown
+                | io::ErrorKind::NetworkUnreachable
+                | io::ErrorKind::HostUnreachable
+        )
+    })
 }
 
 #[cfg(test)]
@@ -83,7 +99,7 @@ mod tests {
     #[test]
     fn stops_after_the_retry_limit() {
         let errors = (0..5)
-            .map(|_| Box::new(io::Error::other("reset")) as Box<dyn Error>)
+            .map(|_| Box::new(io::Error::from(io::ErrorKind::ConnectionReset)) as Box<dyn Error>)
             .collect();
 
         let (result, notes) = run(2, errors);
@@ -105,6 +121,13 @@ mod tests {
         assert_eq!(notes, 0);
 
         let (result, notes) = run(3, vec!["Video unavailable".into()]);
+        assert!(result.is_err());
+        assert_eq!(notes, 0);
+
+        let (result, notes) = run(
+            3,
+            vec![Box::new(io::Error::from(io::ErrorKind::QuotaExceeded))],
+        );
         assert!(result.is_err());
         assert_eq!(notes, 0);
     }
