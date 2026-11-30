@@ -174,7 +174,7 @@ fn to_i16(sample: f32) -> i16 {
 }
 
 /// RFC 7845 section 5.2.
-fn opus_tags(tags: &[(&str, &str)]) -> Result<Vec<u8>, Box<dyn Error>> {
+pub fn opus_tags(tags: &[(&str, &str)]) -> Result<Vec<u8>, Box<dyn Error>> {
     let vendor = concat!("yt-audio-cli ", env!("CARGO_PKG_VERSION"));
     let mut out = b"OpusTags".to_vec();
     push_string(&mut out, vendor)?;

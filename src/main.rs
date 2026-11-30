@@ -2,6 +2,7 @@ mod download;
 mod filename;
 mod mp3;
 mod mp4;
+mod opus;
 mod pcm;
 mod retry;
 mod stop;
@@ -86,7 +87,7 @@ impl Format {
     /// YouTube itags to try in order (251 is Opus in WebM, 140 is AAC in M4A) and the output extension.
     fn stream(self) -> (&'static [u64], &'static str) {
         match self {
-            Format::Opus => (&[251], "opus"),
+            Format::Opus => (&[251, 140], "opus"),
             Format::Aac => (&[140], "aac"),
             Format::Mp3 => (&[251, 140], "mp3"),
             Format::Wav => (&[251, 140], "wav"),
@@ -102,6 +103,9 @@ impl Format {
         tags: &[(&str, &str)],
     ) -> Result<(), Box<dyn Error>> {
         match self {
+            Format::Opus if input.extension().is_some_and(|e| e == "m4a") => {
+                opus::encode(input, output, tags)
+            }
             Format::Opus => webm::to_opus(input, output, tags),
             Format::Mp3 => mp3::encode(input, output, kbps, tags),
             Format::Aac => mp4::to_aac(input, output),
@@ -296,6 +300,11 @@ fn save(agent: &Agent, input: &str, cli: &Cli) -> Result<Option<PathBuf>, Box<dy
         ]
     };
     let stream_ext = if audio.itag == 140 { "m4a" } else { "webm" };
+    if audio.itag == 140 && matches!(cli.format, Format::Opus) {
+        ui::note(format!(
+            "note: {input}: no Opus stream, re-encoding AAC to Opus"
+        ));
+    }
     // Kept next to the output, because /tmp is often in RAM.
     let temp = cli.output.join(format!(".{id}.{stream_ext}"));
     let result = download::fetch(
