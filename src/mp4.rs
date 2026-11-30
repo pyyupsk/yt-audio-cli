@@ -5,9 +5,13 @@ use std::path::Path;
 
 use symphonia::core::codecs::CodecParameters;
 use symphonia::core::codecs::audio::well_known::CODEC_ID_AAC;
+use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::formats::{FormatOptions, FormatReader};
 use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
+use symphonia::default::codecs::AacDecoder;
 use symphonia::default::formats::IsoMp4Reader;
+
+use crate::pcm::Pcm;
 
 pub fn to_aac(input: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
     let source = Box::new(File::open(input)?);
@@ -44,6 +48,78 @@ pub fn to_aac(input: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
         return Err("AAC track has no audio".into());
     }
     Ok(())
+}
+
+/// Decodes the AAC track.
+pub struct AacPcm {
+    mp4: IsoMp4Reader<'static>,
+    aac: AacDecoder,
+    track: u32,
+    channels: usize,
+    rate: u32,
+    block: Vec<i16>,
+}
+
+impl AacPcm {
+    pub fn open(input: &Path) -> Result<Self, Box<dyn Error>> {
+        let source = Box::new(File::open(input)?);
+        let mp4 = IsoMp4Reader::try_new(
+            MediaSourceStream::new(source, MediaSourceStreamOptions::default()),
+            FormatOptions::default(),
+        )?;
+        let (track, params) = mp4
+            .tracks()
+            .iter()
+            .find_map(|t| match &t.codec_params {
+                Some(CodecParameters::Audio(p)) if p.codec == CODEC_ID_AAC => {
+                    Some((t.id, p.clone()))
+                }
+                _ => None,
+            })
+            .ok_or("no AAC audio track")?;
+        let channels = params
+            .channels
+            .as_ref()
+            .ok_or("AAC track has no channel layout")?
+            .count();
+        let rate = params.sample_rate.ok_or("AAC track has no sample rate")?;
+
+        Ok(AacPcm {
+            aac: AacDecoder::try_new(&params, &AudioDecoderOptions::default())?,
+            mp4,
+            track,
+            channels,
+            rate,
+            block: Vec::new(),
+        })
+    }
+}
+
+impl Pcm for AacPcm {
+    fn channels(&self) -> usize {
+        self.channels
+    }
+
+    fn rate(&self) -> u32 {
+        self.rate
+    }
+
+    fn next_block(&mut self) -> Result<Option<&[i16]>, Box<dyn Error>> {
+        loop {
+            crate::stop::check()?;
+            let Some(packet) = self.mp4.next_packet()? else {
+                return Ok(None);
+            };
+            if packet.track_id != self.track {
+                continue;
+            }
+
+            let decoded = self.aac.decode(&packet)?;
+            self.block.resize(decoded.samples_interleaved(), 0);
+            decoded.copy_to_slice_interleaved(&mut self.block);
+            return Ok(Some(&self.block));
+        }
+    }
 }
 
 /// Profile, sample rate index and channel layout from an AudioSpecificConfig (ISO 14496-3 1.6.2.1).

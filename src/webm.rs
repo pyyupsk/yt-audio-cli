@@ -1,9 +1,11 @@
 use std::error::Error;
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Seek, SeekFrom, Write};
+use std::io::{BufReader, BufWriter, Write};
 use std::path::Path;
 
 use matroska_demuxer::{Frame, MatroskaFile, TrackType};
+
+use crate::pcm::Pcm;
 use ogg::writing::{PacketWriteEndInfo, PacketWriter};
 
 const SERIAL: u32 = 1;
@@ -94,8 +96,8 @@ pub fn to_opus(input: &Path, output: &Path, tags: &[(&str, &str)]) -> Result<(),
 
 const MAX_FRAME: usize = 5760;
 
-/// Decodes the Opus track to interleaved 16-bit samples at 48 kHz, without pre-skip and end padding.
-pub struct Pcm {
+/// Decodes the Opus track at 48 kHz, without pre-skip and end padding.
+pub struct OpusPcm {
     track: OpusTrack,
     opus: opus_rs::OpusDecoder,
     channels: usize,
@@ -105,7 +107,7 @@ pub struct Pcm {
     block: Vec<i16>,
 }
 
-impl Pcm {
+impl OpusPcm {
     pub fn open(input: &Path) -> Result<Self, Box<dyn Error>> {
         let track = open(input)?;
         let channels = usize::from(track.head[9]);
@@ -113,7 +115,7 @@ impl Pcm {
             return Err("only mono and stereo Opus can be decoded".into());
         }
 
-        Ok(Pcm {
+        Ok(OpusPcm {
             track,
             opus: opus_rs::OpusDecoder::new(48_000, channels)?,
             channels,
@@ -123,12 +125,18 @@ impl Pcm {
             block: Vec::new(),
         })
     }
+}
 
-    pub fn channels(&self) -> usize {
+impl Pcm for OpusPcm {
+    fn channels(&self) -> usize {
         self.channels
     }
 
-    pub fn next_block(&mut self) -> Result<Option<&[i16]>, Box<dyn Error>> {
+    fn rate(&self) -> u32 {
+        48_000
+    }
+
+    fn next_block(&mut self) -> Result<Option<&[i16]>, Box<dyn Error>> {
         loop {
             crate::stop::check()?;
             if !self.track.mkv.next_frame(&mut self.frame)? {
@@ -160,54 +168,9 @@ impl Pcm {
     }
 }
 
-pub fn to_wav(input: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
-    let mut pcm = Pcm::open(input)?;
-    let channels = pcm.channels();
-    let mut out = BufWriter::new(File::create(output)?);
-    out.write_all(&wav_header(channels, 0)?)?;
-
-    let mut samples = 0;
-    let mut bytes = Vec::new();
-    while let Some(block) = pcm.next_block()? {
-        bytes.clear();
-        bytes.extend(block.iter().flat_map(|s| s.to_le_bytes()));
-        out.write_all(&bytes)?;
-        samples += block.len() as u64;
-    }
-
-    out.seek(SeekFrom::Start(0))?;
-    out.write_all(&wav_header(channels, samples / channels as u64)?)?;
-    out.flush()?;
-
-    Ok(())
-}
-
 #[expect(clippy::cast_possible_truncation)]
 fn to_i16(sample: f32) -> i16 {
     (sample * 32768.0).round().clamp(-32768.0, 32767.0) as i16
-}
-
-fn wav_header(channels: usize, frames: u64) -> Result<[u8; 44], Box<dyn Error>> {
-    let channels = u16::try_from(channels)?;
-    let block = u32::from(channels) * 2;
-    let data =
-        u32::try_from(frames * u64::from(block)).map_err(|_| "audio is too long for WAV (4 GB)")?;
-
-    let mut h = [0; 44];
-    h[0..4].copy_from_slice(b"RIFF");
-    h[4..8].copy_from_slice(&(data + 36).to_le_bytes());
-    h[8..16].copy_from_slice(b"WAVEfmt ");
-    h[16..20].copy_from_slice(&16u32.to_le_bytes());
-    h[20..22].copy_from_slice(&1u16.to_le_bytes());
-    h[22..24].copy_from_slice(&channels.to_le_bytes());
-    h[24..28].copy_from_slice(&48_000u32.to_le_bytes());
-    h[28..32].copy_from_slice(&(48_000 * block).to_le_bytes());
-    h[32..34].copy_from_slice(&(channels * 2).to_le_bytes());
-    h[34..36].copy_from_slice(&16u16.to_le_bytes());
-    h[36..40].copy_from_slice(b"data");
-    h[40..44].copy_from_slice(&data.to_le_bytes());
-
-    Ok(h)
 }
 
 /// RFC 7845 section 5.2.
@@ -292,24 +255,5 @@ mod tests {
         assert!(tags.data.ends_with(b"\x10\0\0\0ARTIST=TimerTube"));
         assert!(last.last_in_stream());
         assert_eq!(last.absgp_page() - pre_skip, 411_528);
-    }
-
-    #[test]
-    fn decodes_webm_to_wav() {
-        let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/alarm.webm");
-        let output = std::env::temp_dir().join("yt-audio-cli-test-alarm.wav");
-
-        to_wav(&input, &output).unwrap();
-
-        let wav = std::fs::read(&output).unwrap();
-        let header = wav_header(2, 411_528).unwrap();
-        let peak = wav[44..]
-            .chunks(2)
-            .map(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs())
-            .max();
-
-        assert_eq!(wav[..44], header);
-        assert_eq!(wav.len(), 44 + 411_528 * 4);
-        assert!(peak > Some(1000));
     }
 }

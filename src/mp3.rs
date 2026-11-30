@@ -8,20 +8,20 @@ use mp3lame_encoder::{
     Bitrate, Builder, FlushNoGap, InterleavedPcm, MonoPcm, Quality, max_required_buffer_size,
 };
 
-use crate::webm::Pcm;
+use crate::pcm;
 
-/// Encodes the Opus audio of a WebM file. `kbps` rounds down to the nearest MP3 bitrate.
-pub fn from_webm(
+/// Encodes a WebM (Opus) or M4A (AAC) file. `kbps` rounds down to the nearest MP3 bitrate.
+pub fn encode(
     input: &Path,
     output: &Path,
     kbps: u16,
     tags: &[(&str, &str)],
 ) -> Result<(), Box<dyn Error>> {
-    let mut pcm = Pcm::open(input)?;
+    let mut pcm = pcm::open(input)?;
 
     let mut lame = Builder::new().ok_or("LAME failed to start")?;
     lame.set_num_channels(u8::try_from(pcm.channels())?)?;
-    lame.set_sample_rate(48_000)?;
+    lame.set_sample_rate(pcm.rate())?;
     lame.set_brate(bitrate(kbps))?;
     // LAME and FFmpeg default to 3, which is what v0.2.3 used.
     lame.set_quality(Quality::VeryNice)?;
@@ -104,7 +104,7 @@ mod tests {
         let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/alarm.webm");
         let output = std::env::temp_dir().join("yt-audio-cli-test-alarm.mp3");
 
-        from_webm(
+        encode(
             &input,
             &output,
             128,

@@ -2,6 +2,7 @@ mod download;
 mod filename;
 mod mp3;
 mod mp4;
+mod pcm;
 mod retry;
 mod stop;
 mod ui;
@@ -81,13 +82,13 @@ enum Quality {
 }
 
 impl Format {
-    /// YouTube itag, stream file extension and output file extension.
-    fn stream(self) -> (u64, &'static str, &'static str) {
+    /// YouTube itags to try in order (251 is Opus in WebM, 140 is AAC in M4A) and the output extension.
+    fn stream(self) -> (&'static [u64], &'static str) {
         match self {
-            Format::Opus => (251, "webm", "opus"),
-            Format::Aac => (140, "m4a", "aac"),
-            Format::Mp3 => (251, "webm", "mp3"),
-            Format::Wav => (251, "webm", "wav"),
+            Format::Opus => (&[251], "opus"),
+            Format::Aac => (&[140], "aac"),
+            Format::Mp3 => (&[251, 140], "mp3"),
+            Format::Wav => (&[251, 140], "wav"),
         }
     }
 
@@ -101,9 +102,9 @@ impl Format {
     ) -> Result<(), Box<dyn Error>> {
         match self {
             Format::Opus => webm::to_opus(input, output, tags),
-            Format::Mp3 => mp3::from_webm(input, output, kbps, tags),
+            Format::Mp3 => mp3::encode(input, output, kbps, tags),
             Format::Aac => mp4::to_aac(input, output),
-            Format::Wav => webm::to_wav(input, output),
+            Format::Wav => pcm::to_wav(input, output),
         }
     }
 }
@@ -257,7 +258,7 @@ fn save(agent: &Agent, input: &str, cli: &Cli) -> Result<Option<PathBuf>, Box<dy
             Some("m4a") => Format::Aac,
             _ => return Err("local file must be .webm or .m4a".into()),
         };
-        let (_, _, ext) = format.stream();
+        let (_, ext) = format.stream();
         let name = path.file_stem().ok_or("local file has no name")?;
         let output = cli.output.join(name).with_extension(ext);
         if skip(&output, cli.force) {
@@ -268,12 +269,12 @@ fn save(agent: &Agent, input: &str, cli: &Cli) -> Result<Option<PathBuf>, Box<dy
         return Ok(Some(output));
     }
 
-    let (itag, stream_ext, ext) = cli.format.stream();
+    let (itags, ext) = cli.format.stream();
     let id = youtube::video_id(input).ok_or("not a YouTube video URL or a .webm/.m4a file")?;
     let audio = retry(
         cli.retries,
         Duration::from_secs(1),
-        || youtube::audio(agent, id, itag),
+        || youtube::audio(agent, id, itags),
         ui::note,
     )?;
     let output = cli
@@ -291,6 +292,7 @@ fn save(agent: &Agent, input: &str, cli: &Cli) -> Result<Option<PathBuf>, Box<dy
             ("ARTIST", audio.author.as_str()),
         ]
     };
+    let stream_ext = if audio.itag == 140 { "m4a" } else { "webm" };
     let temp = std::env::temp_dir().join(format!("yt-audio-cli-{id}.{stream_ext}"));
     let result = download::fetch(
         agent,

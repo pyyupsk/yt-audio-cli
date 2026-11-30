@@ -6,6 +6,7 @@ use ureq::Agent;
 pub const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 
 pub struct Audio {
+    pub itag: u64,
     pub title: String,
     pub author: String,
     pub url: String,
@@ -92,7 +93,8 @@ pub fn playlist(agent: &Agent, id: &str) -> Result<Vec<String>, Box<dyn Error>> 
 }
 
 /// Uses the visionOS client: its stream URLs carry no `n` or signature, so no player.js is needed.
-pub fn audio(agent: &Agent, id: &str, itag: u64) -> Result<Audio, Box<dyn Error>> {
+/// `itags` are tried in order.
+pub fn audio(agent: &Agent, id: &str, itags: &[u64]) -> Result<Audio, Box<dyn Error>> {
     let visitor = visitor_data(agent)?;
     let body = json!({
         "context": context(),
@@ -108,10 +110,13 @@ pub fn audio(agent: &Agent, id: &str, itag: u64) -> Result<Audio, Box<dyn Error>
         return Err(reason.into());
     }
 
-    let format = player["streamingData"]["adaptiveFormats"]
+    let formats = player["streamingData"]["adaptiveFormats"]
         .as_array()
-        .and_then(|f| f.iter().find(|f| f["itag"] == itag))
-        .ok_or_else(|| format!("no audio stream {itag}"))?;
+        .ok_or("video has no streams")?;
+    let (itag, format) = itags
+        .iter()
+        .find_map(|i| Some((*i, formats.iter().find(|f| f["itag"] == *i)?)))
+        .ok_or_else(|| format!("no audio stream {itags:?}"))?;
     let url = format["url"].as_str().ok_or("stream URL is missing")?;
     let size = format["contentLength"]
         .as_str()
@@ -119,6 +124,7 @@ pub fn audio(agent: &Agent, id: &str, itag: u64) -> Result<Audio, Box<dyn Error>
         .ok_or("stream size is missing")?;
 
     Ok(Audio {
+        itag,
         title: player["videoDetails"]["title"]
             .as_str()
             .unwrap_or(id)
