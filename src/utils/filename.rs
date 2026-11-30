@@ -1,4 +1,6 @@
-const MAX_CHARS: usize = 200;
+// File systems allow 255 bytes per name. This leaves room for the extension and the
+// hidden `.part` temp name `cli/output.rs` adds around it.
+const MAX_BYTES: usize = 200;
 
 /// Same rules as v0.2.3: safe on every OS, runs of spaces and `_` become one `_`.
 pub fn sanitize(title: &str) -> String {
@@ -18,8 +20,14 @@ pub fn sanitize(title: &str) -> String {
         }
     }
 
-    let name: String = out.trim_matches('_').chars().take(MAX_CHARS).collect();
-    let name = name.trim_end_matches('_');
+    let name = out.trim_matches('_');
+    let cut = name
+        .char_indices()
+        .map(|(i, c)| i + c.len_utf8())
+        .take_while(|end| *end <= MAX_BYTES)
+        .last()
+        .unwrap_or(0);
+    let name = name[..cut].trim_end_matches('_');
     if name.is_empty() {
         "audio".to_owned()
     } else {
@@ -40,6 +48,7 @@ mod tests {
         assert_eq!(sanitize("a/b\\c:d*e?f\"g<h>i|j"), "a_b_c_d_e_f_g_h_i_j");
         assert_eq!(sanitize("  __tab\there\u{7}__  "), "tabhere");
         assert_eq!(sanitize("???"), "audio");
-        assert_eq!(sanitize(&"ก".repeat(300)).chars().count(), 200);
+        assert_eq!(sanitize(&"ก".repeat(300)), "ก".repeat(66));
+        assert_eq!(sanitize(&"a".repeat(300)).len(), 200);
     }
 }

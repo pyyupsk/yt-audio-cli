@@ -1,19 +1,19 @@
 use std::error::Error;
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Write};
+use std::io::BufReader;
 use std::path::Path;
 
 use matroska_demuxer::{Frame, MatroskaFile, TrackType};
 
+use super::ogg::{OggOpus, read_head};
 use super::pcm::Pcm;
-use ogg::writing::{PacketWriteEndInfo, PacketWriter};
-
-const SERIAL: u32 = 1;
+use super::tags::Tags;
 
 struct OpusTrack {
     mkv: MatroskaFile<BufReader<File>>,
     number: u64,
     head: Vec<u8>,
+    channels: usize,
     pre_skip: u64,
     /// Pre-skip plus the Matroska Duration, in 48 kHz samples.
     end: Option<u64>,
@@ -31,11 +31,7 @@ fn open(input: &Path) -> Result<OpusTrack, Box<dyn Error>> {
         .codec_private()
         .ok_or("Opus track has no OpusHead")?
         .to_vec();
-    if head.len() < 19 || !head.starts_with(b"OpusHead") {
-        return Err("invalid OpusHead".into());
-    }
-
-    let pre_skip = u64::from(u16::from_le_bytes([head[10], head[11]]));
+    let (channels, pre_skip) = read_head(&head)?;
     let scale = mkv.info().timestamp_scale().get();
     #[expect(
         clippy::cast_precision_loss,
@@ -51,13 +47,13 @@ fn open(input: &Path) -> Result<OpusTrack, Box<dyn Error>> {
         mkv,
         number,
         head,
+        channels,
         pre_skip,
         end,
     })
 }
 
-/// `tags` are Vorbis comments such as `("TITLE", "...")`.
-pub fn to_opus(input: &Path, output: &Path, tags: &[(&str, &str)]) -> Result<(), Box<dyn Error>> {
+pub fn to_opus(input: &Path, output: &Path, tags: &Tags) -> Result<(), Box<dyn Error>> {
     let OpusTrack {
         mut mkv,
         number,
@@ -66,32 +62,16 @@ pub fn to_opus(input: &Path, output: &Path, tags: &[(&str, &str)]) -> Result<(),
         ..
     } = open(input)?;
 
-    let mut ogg = PacketWriter::new(BufWriter::new(File::create(output)?));
-    ogg.write_packet(head, SERIAL, PacketWriteEndInfo::EndPage, 0)?;
-    ogg.write_packet(opus_tags(tags)?, SERIAL, PacketWriteEndInfo::EndPage, 0)?;
-
-    // The last packet is held back so it can end the stream with a trimmed granule.
-    let mut granule = 0;
-    let mut pending: Option<(Vec<u8>, u64)> = None;
+    let mut ogg = OggOpus::create(output, head, tags)?;
     let mut frame = Frame::default();
     while mkv.next_frame(&mut frame)? {
-        if frame.track != number {
-            continue;
+        crate::stop::check()?;
+        if frame.track == number {
+            let samples = samples(&frame.data);
+            ogg.push(std::mem::take(&mut frame.data), samples)?;
         }
-
-        if let Some((data, g)) = pending.take() {
-            ogg.write_packet(data, SERIAL, PacketWriteEndInfo::NormalPacket, g)?;
-        }
-        granule += samples(&frame.data);
-        pending = Some((std::mem::take(&mut frame.data), granule));
     }
-
-    let (data, last) = pending.ok_or("Opus track has no audio")?;
-    let last = end.map_or(last, |e| e.min(last));
-    ogg.write_packet(data, SERIAL, PacketWriteEndInfo::EndStream, last)?;
-    ogg.into_inner().flush()?;
-
-    Ok(())
+    ogg.finish(end)
 }
 
 const MAX_FRAME: usize = 5760;
@@ -100,7 +80,6 @@ const MAX_FRAME: usize = 5760;
 pub struct OpusPcm {
     track: OpusTrack,
     opus: opus_rs::OpusDecoder,
-    channels: usize,
     position: u64,
     frame: Frame,
     decoded: Vec<f32>,
@@ -110,7 +89,7 @@ pub struct OpusPcm {
 impl OpusPcm {
     pub fn open(input: &Path) -> Result<Self, Box<dyn Error>> {
         let track = open(input)?;
-        let channels = usize::from(track.head[9]);
+        let channels = track.channels;
         if !(1..=2).contains(&channels) {
             return Err("only mono and stereo Opus can be decoded".into());
         }
@@ -118,7 +97,6 @@ impl OpusPcm {
         Ok(OpusPcm {
             track,
             opus: opus_rs::OpusDecoder::new(48_000, channels)?,
-            channels,
             position: 0,
             frame: Frame::default(),
             decoded: vec![0.0; MAX_FRAME * channels],
@@ -129,7 +107,7 @@ impl OpusPcm {
 
 impl Pcm for OpusPcm {
     fn channels(&self) -> usize {
-        self.channels
+        self.track.channels
     }
 
     fn rate(&self) -> u32 {
@@ -138,7 +116,6 @@ impl Pcm for OpusPcm {
 
     fn next_block(&mut self) -> Result<Option<&[i16]>, Box<dyn Error>> {
         loop {
-            crate::cli::stop::check()?;
             if !self.track.mkv.next_frame(&mut self.frame)? {
                 return Ok(None);
             }
@@ -159,7 +136,7 @@ impl Pcm for OpusPcm {
 
             self.block.clear();
             self.block.extend(
-                self.decoded[from * self.channels..to * self.channels]
+                self.decoded[from * self.track.channels..to * self.track.channels]
                     .iter()
                     .map(|s| to_i16(*s)),
             );
@@ -171,26 +148,6 @@ impl Pcm for OpusPcm {
 #[expect(clippy::cast_possible_truncation)]
 fn to_i16(sample: f32) -> i16 {
     (sample * 32768.0).round().clamp(-32768.0, 32767.0) as i16
-}
-
-/// RFC 7845 section 5.2.
-pub fn opus_tags(tags: &[(&str, &str)]) -> Result<Vec<u8>, Box<dyn Error>> {
-    let vendor = concat!("yt-audio-cli ", env!("CARGO_PKG_VERSION"));
-    let mut out = b"OpusTags".to_vec();
-    push_string(&mut out, vendor)?;
-    out.extend_from_slice(&u32::try_from(tags.len())?.to_le_bytes());
-
-    for (key, value) in tags {
-        push_string(&mut out, &format!("{key}={value}"))?;
-    }
-    Ok(out)
-}
-
-fn push_string(out: &mut Vec<u8>, s: &str) -> Result<(), Box<dyn Error>> {
-    out.extend_from_slice(&u32::try_from(s.len())?.to_le_bytes());
-    out.extend_from_slice(s.as_bytes());
-
-    Ok(())
 }
 
 /// Samples at 48 kHz in one Opus packet, from its TOC byte (RFC 6716 section 3.1).
@@ -217,6 +174,7 @@ fn samples(packet: &[u8]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{OPUS_FRAMES, fixture, temp};
     use ogg::PacketReader;
 
     #[test]
@@ -230,15 +188,14 @@ mod tests {
 
     #[test]
     fn remuxes_webm_to_ogg_opus() {
-        let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/alarm.webm");
-        let output = std::env::temp_dir().join("yt-audio-cli-test-alarm.opus");
+        let input = fixture("alarm.webm");
+        let output = temp("alarm.opus");
 
-        to_opus(
-            &input,
-            &output,
-            &[("TITLE", "Free Alarm Sound"), ("ARTIST", "TimerTube")],
-        )
-        .unwrap();
+        let tags = Tags {
+            title: "Free Alarm Sound".into(),
+            artist: "TimerTube".into(),
+        };
+        to_opus(&input, &output, &tags).unwrap();
 
         let mut reader = PacketReader::new(BufReader::new(File::open(&output).unwrap()));
         let head = reader.read_packet().unwrap().unwrap();
@@ -248,12 +205,12 @@ mod tests {
             last = Some(p);
         }
         let last = last.unwrap();
-        let pre_skip = u64::from(u16::from_le_bytes([head.data[10], head.data[11]]));
+        let (_, pre_skip) = read_head(&head.data).unwrap();
 
         assert!(head.data.starts_with(b"OpusHead"));
         assert!(tags.data.starts_with(b"OpusTags"));
         assert!(tags.data.ends_with(b"\x10\0\0\0ARTIST=TimerTube"));
         assert!(last.last_in_stream());
-        assert_eq!(last.absgp_page() - pre_skip, 411_528);
+        assert_eq!(last.absgp_page() - pre_skip, OPUS_FRAMES);
     }
 }

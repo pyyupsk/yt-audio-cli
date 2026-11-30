@@ -3,9 +3,6 @@ use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
 
-use super::mp4::AacPcm;
-use super::webm::OpusPcm;
-
 pub trait Pcm {
     fn channels(&self) -> usize;
     fn rate(&self) -> u32;
@@ -13,17 +10,7 @@ pub trait Pcm {
     fn next_block(&mut self) -> Result<Option<&[i16]>, Box<dyn Error>>;
 }
 
-/// `.m4a` holds AAC, anything else is read as WebM with Opus.
-pub fn open(input: &Path) -> Result<Box<dyn Pcm>, Box<dyn Error>> {
-    if input.extension().is_some_and(|e| e == "m4a") {
-        Ok(Box::new(AacPcm::open(input)?))
-    } else {
-        Ok(Box::new(OpusPcm::open(input)?))
-    }
-}
-
-pub fn to_wav(input: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
-    let mut pcm = open(input)?;
+pub fn to_wav(mut pcm: Box<dyn Pcm>, output: &Path) -> Result<(), Box<dyn Error>> {
     let (channels, rate) = (pcm.channels(), pcm.rate());
     let mut out = BufWriter::new(File::create(output)?);
     out.write_all(&wav_header(channels, rate, 0)?)?;
@@ -70,14 +57,15 @@ fn wav_header(channels: usize, rate: u32, frames: u64) -> Result<[u8; 44], Box<d
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::source::Source;
+    use crate::testing::{AAC_FRAMES, OPUS_FRAMES, fixture, temp};
 
-    fn decode(fixture: &str, rate: u32, frames: u64) {
-        let input = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures")
-            .join(fixture);
-        let output = std::env::temp_dir().join(format!("yt-audio-cli-test-{fixture}.wav"));
+    fn decode(name: &str, rate: u32, frames: u64) {
+        let input = fixture(name);
+        let output = temp(&format!("{name}.wav"));
 
-        to_wav(&input, &output).unwrap();
+        let source = Source::from_path(&input).unwrap();
+        to_wav(source.decoder(&input).unwrap(), &output).unwrap();
 
         let wav = std::fs::read(&output).unwrap();
         let peak = wav[44..]
@@ -85,18 +73,27 @@ mod tests {
             .map(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs())
             .max();
 
-        assert_eq!(wav[..44], wav_header(2, rate, frames).unwrap());
+        let u32_at = |i: usize| u32::from_le_bytes(wav[i..i + 4].try_into().unwrap());
+        let u16_at = |i: usize| u16::from_le_bytes(wav[i..i + 2].try_into().unwrap());
+
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..16], b"WAVEfmt ");
+        assert_eq!(u16_at(22), 2);
+        assert_eq!(u32_at(24), rate);
+        assert_eq!(u16_at(34), 16);
+        assert_eq!(&wav[36..40], b"data");
+        assert_eq!(u64::from(u32_at(40)), frames * 4);
         assert_eq!(wav.len() as u64, 44 + frames * 4);
         assert!(peak > Some(1000));
     }
 
     #[test]
     fn decodes_webm_to_wav() {
-        decode("alarm.webm", 48_000, 411_528);
+        decode("alarm.webm", 48_000, OPUS_FRAMES);
     }
 
     #[test]
     fn decodes_m4a_to_wav() {
-        decode("alarm.m4a", 44_100, 379_904);
+        decode("alarm.m4a", 44_100, AAC_FRAMES);
     }
 }

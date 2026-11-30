@@ -41,6 +41,15 @@ pub fn playlist_id(input: &str) -> Option<&str> {
         .filter(|id| !id.is_empty())
 }
 
+/// A Mix (`list=RD...`) is made per viewer, so it cannot be listed.
+pub fn is_mix(list: &str) -> bool {
+    list.starts_with("RD")
+}
+
+pub fn watch_url(id: &str) -> String {
+    format!("https://www.youtube.com/watch?v={id}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,5 +102,10 @@ mod tests {
             playlist_id(&format!("https://example.com/?list={id}")),
             None
         );
+    }
+
+    #[test]
+    fn watch_url_round_trips() {
+        assert_eq!(video_id(&watch_url("E-TVrIwwmpc")), Some("E-TVrIwwmpc"));
     }
 }

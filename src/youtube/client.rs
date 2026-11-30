@@ -1,85 +1,112 @@
 use std::error::Error;
+use std::path::Path;
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use ureq::Agent;
 
-pub const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+use crate::net::download;
+use crate::net::retry::Retry;
 
-pub(super) fn context() -> Value {
-    json!({"client": {
-        "clientName": "VISIONOS",
-        "clientVersion": "1.02",
-        "deviceMake": "Apple",
-        "deviceModel": "RealityDevice17,1",
-        "userAgent": USER_AGENT,
-        "osName": "visionOS",
-        "osVersion": "26.5.23O471",
-        "hl": "en",
-    }})
+const CLIENT_NAME: &str = "VISIONOS";
+const CLIENT_ID: &str = "101";
+const CLIENT_VERSION: &str = "1.02";
+/// Also used for the stream download: googlevideo URLs are tied to the client that asked for them.
+const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+
+/// Talks to YouTube as the visionOS app: its stream URLs carry no `n` or signature, so no
+/// player.js is needed.
+pub struct Client {
+    agent: Agent,
+    visitor: Mutex<Option<String>>,
+    retry: Retry,
 }
 
-pub(super) fn innertube(
-    agent: &Agent,
-    endpoint: &str,
-    visitor: &str,
-    body: &Value,
-) -> Result<Value, Box<dyn Error>> {
-    Ok(agent
-        .post(format!(
-            "https://www.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false"
-        ))
-        .header("User-Agent", USER_AGENT)
-        .header("X-YouTube-Client-Name", "101")
-        .header("X-YouTube-Client-Version", "1.02")
-        .header("Origin", "https://www.youtube.com")
-        .header("X-Goog-Visitor-Id", visitor)
-        .send_json(body)?
-        .body_mut()
-        .read_json()?)
-}
+impl Client {
+    /// Every request is retried with `retry`.
+    pub fn new(retry: Retry) -> Self {
+        let agent = Agent::config_builder()
+            .user_agent(USER_AGENT)
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .timeout_per_read(Some(Duration::from_secs(30)))
+            .timeout_per_write(Some(Duration::from_secs(30)))
+            .build()
+            .into();
 
-pub(super) fn find_all<'a>(value: &'a Value, key: &str, found: &mut Vec<&'a Value>) {
-    match value {
-        Value::Object(map) => {
-            for (k, v) in map {
-                if k == key {
-                    found.push(v);
-                }
-                find_all(v, key, found);
-            }
+        Client {
+            agent,
+            visitor: Mutex::new(None),
+            retry,
         }
-        Value::Array(items) => items.iter().for_each(|v| find_all(v, key, found)),
-        _ => {}
-    }
-}
-
-/// Fetched once per run and shared by all workers, so a playlist sends one request for it, not one per video.
-pub(super) fn visitor_data(agent: &Agent) -> Result<String, Box<dyn Error>> {
-    static VISITOR: Mutex<Option<String>> = Mutex::new(None);
-
-    let mut visitor = VISITOR.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(v) = visitor.as_ref() {
-        return Ok(v.clone());
     }
 
-    let fetched = fetch_visitor_data(agent)?;
-    *visitor = Some(fetched.clone());
-    Ok(fetched)
-}
+    /// Saves `size` bytes of a stream URL from this client to `path`. `progress` gets each written
+    /// byte count.
+    pub fn download(
+        &self,
+        url: &str,
+        size: u64,
+        path: &Path,
+        progress: &dyn Fn(u64),
+    ) -> Result<(), Box<dyn Error>> {
+        download::fetch(&self.agent, url, size, path, &self.retry, progress)
+    }
 
-fn fetch_visitor_data(agent: &Agent) -> Result<String, Box<dyn Error>> {
-    let text = agent
-        .get("https://www.youtube.com/sw.js_data")
-        .header("User-Agent", USER_AGENT)
-        .call()?
-        .body_mut()
-        .read_to_string()?;
+    /// Sends `body` with the client context added.
+    pub(super) fn innertube(
+        &self,
+        endpoint: &str,
+        mut body: Value,
+    ) -> Result<Value, Box<dyn Error>> {
+        body["context"] = json!({"client": {
+            "clientName": CLIENT_NAME,
+            "clientVersion": CLIENT_VERSION,
+            "deviceMake": "Apple",
+            "deviceModel": "RealityDevice17,1",
+            "userAgent": USER_AGENT,
+            "osName": "visionOS",
+            "osVersion": "26.5.23O471",
+            "hl": "en",
+        }});
 
-    let data: Value = serde_json::from_str(text.trim_start_matches(")]}'"))?;
-    find_visitor(&data)
-        .map(str::to_owned)
-        .ok_or_else(|| "visitor data not found".into())
+        let url = format!("https://www.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false");
+        self.retry.run(|| {
+            let visitor = self.visitor()?;
+            Ok(self
+                .agent
+                .post(&url)
+                .header("X-YouTube-Client-Name", CLIENT_ID)
+                .header("X-YouTube-Client-Version", CLIENT_VERSION)
+                .header("Origin", "https://www.youtube.com")
+                .header("X-Goog-Visitor-Id", &visitor)
+                .send_json(&body)?
+                .body_mut()
+                .read_json()?)
+        })
+    }
+
+    /// Asked once per run, so a playlist does not send one request per video.
+    fn visitor(&self) -> Result<String, Box<dyn Error>> {
+        let mut visitor = self.visitor.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(v) = visitor.as_ref() {
+            return Ok(v.clone());
+        }
+
+        let text = self
+            .agent
+            .get("https://www.youtube.com/sw.js_data")
+            .call()?
+            .body_mut()
+            .read_to_string()?;
+        let data: Value = serde_json::from_str(text.trim_start_matches(")]}'"))?;
+        let found = find_visitor(&data)
+            .ok_or("visitor data not found")?
+            .to_owned();
+
+        *visitor = Some(found.clone());
+        Ok(found)
+    }
 }
 
 fn find_visitor(value: &Value) -> Option<&str> {
@@ -93,22 +120,6 @@ fn find_visitor(value: &Value) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn finds_nested_keys() {
-        let page = json!({"a": [{"playlistVideoRenderer": {"videoId": "x"}}, {"b": {"playlistVideoRenderer": {"videoId": "y"}}}]});
-        let mut found = Vec::new();
-
-        find_all(&page, "playlistVideoRenderer", &mut found);
-
-        assert_eq!(
-            found
-                .iter()
-                .map(|v| v["videoId"].as_str().unwrap())
-                .collect::<Vec<_>>(),
-            ["x", "y"]
-        );
-    }
 
     #[test]
     fn finds_visitor_data_in_sw_js_data() {

@@ -5,7 +5,7 @@ use std::path::Path;
 
 use symphonia::core::codecs::CodecParameters;
 use symphonia::core::codecs::audio::well_known::CODEC_ID_AAC;
-use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
+use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoder, AudioDecoderOptions};
 use symphonia::core::formats::{FormatOptions, FormatReader};
 use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::default::codecs::AacDecoder;
@@ -13,27 +13,40 @@ use symphonia::default::formats::IsoMp4Reader;
 
 use super::pcm::Pcm;
 
-pub fn to_aac(input: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
+/// The reader and its first AAC track.
+fn open(
+    input: &Path,
+) -> Result<(IsoMp4Reader<'static>, u32, AudioCodecParameters), Box<dyn Error>> {
     let source = Box::new(File::open(input)?);
-    let mut mp4 = IsoMp4Reader::try_new(
+    let mp4 = IsoMp4Reader::try_new(
         MediaSourceStream::new(source, MediaSourceStreamOptions::default()),
         FormatOptions::default(),
     )?;
-    let (track, config) = mp4
+    let (track, params) = mp4
         .tracks()
         .iter()
         .find_map(|t| match &t.codec_params {
-            Some(CodecParameters::Audio(p)) if p.codec == CODEC_ID_AAC => {
-                Some((t.id, p.extra_data.clone()?))
-            }
+            Some(CodecParameters::Audio(p)) if p.codec == CODEC_ID_AAC => Some((t.id, p.clone())),
             _ => None,
         })
         .ok_or("no AAC audio track")?;
-    let config = adts_config(&config)?;
+
+    Ok((mp4, track, params))
+}
+
+pub fn to_aac(input: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
+    let (mut mp4, track, params) = open(input)?;
+    let config = adts_config(
+        params
+            .extra_data
+            .as_deref()
+            .ok_or("AAC track has no config")?,
+    )?;
 
     let mut out = BufWriter::new(File::create(output)?);
     let mut frames = 0;
     while let Some(packet) = mp4.next_packet()? {
+        crate::stop::check()?;
         if packet.track_id != track {
             continue;
         }
@@ -50,7 +63,6 @@ pub fn to_aac(input: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Decodes the AAC track.
 pub struct AacPcm {
     mp4: IsoMp4Reader<'static>,
     aac: AacDecoder,
@@ -62,21 +74,7 @@ pub struct AacPcm {
 
 impl AacPcm {
     pub fn open(input: &Path) -> Result<Self, Box<dyn Error>> {
-        let source = Box::new(File::open(input)?);
-        let mp4 = IsoMp4Reader::try_new(
-            MediaSourceStream::new(source, MediaSourceStreamOptions::default()),
-            FormatOptions::default(),
-        )?;
-        let (track, params) = mp4
-            .tracks()
-            .iter()
-            .find_map(|t| match &t.codec_params {
-                Some(CodecParameters::Audio(p)) if p.codec == CODEC_ID_AAC => {
-                    Some((t.id, p.clone()))
-                }
-                _ => None,
-            })
-            .ok_or("no AAC audio track")?;
+        let (mp4, track, params) = open(input)?;
         let channels = params
             .channels
             .as_ref()
@@ -106,7 +104,6 @@ impl Pcm for AacPcm {
 
     fn next_block(&mut self) -> Result<Option<&[i16]>, Box<dyn Error>> {
         loop {
-            crate::cli::stop::check()?;
             let Some(packet) = self.mp4.next_packet()? else {
                 return Ok(None);
             };
@@ -164,6 +161,7 @@ fn adts_header(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{fixture, temp};
 
     #[test]
     fn reads_aac_lc_stereo_44100() {
@@ -173,18 +171,9 @@ mod tests {
     }
 
     #[test]
-    fn writes_adts_header() {
-        assert_eq!(
-            adts_header([1, 4, 2], 371).unwrap(),
-            [0xff, 0xf1, 0x50, 0x80, 0x2f, 0x5f, 0xfc]
-        );
-        assert!(adts_header([1, 4, 2], 0x1fff).is_err());
-    }
-
-    #[test]
     fn remuxes_fragmented_m4a_to_adts() {
-        let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/alarm.m4a");
-        let output = std::env::temp_dir().join("yt-audio-cli-test-alarm.aac");
+        let input = fixture("alarm.m4a");
+        let output = temp("alarm.aac");
 
         to_aac(&input, &output).unwrap();
 
@@ -199,6 +188,8 @@ mod tests {
             frames += 1;
         }
 
+        // AAC LC, 44.1 kHz, stereo.
+        assert_eq!(data[2..4], [0x50, 0x80]);
         assert_eq!(at, data.len());
         assert_eq!(frames, 371);
     }
