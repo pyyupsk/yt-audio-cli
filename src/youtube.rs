@@ -1,4 +1,5 @@
 use std::error::Error;
+use std::sync::{Mutex, PoisonError};
 
 use serde_json::{Value, json};
 use ureq::Agent;
@@ -186,7 +187,21 @@ fn find_all<'a>(value: &'a Value, key: &str, found: &mut Vec<&'a Value>) {
     }
 }
 
+/// Fetched once per run and shared by all workers, so a playlist sends one request for it, not one per video.
 fn visitor_data(agent: &Agent) -> Result<String, Box<dyn Error>> {
+    static VISITOR: Mutex<Option<String>> = Mutex::new(None);
+
+    let mut visitor = VISITOR.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(v) = visitor.as_ref() {
+        return Ok(v.clone());
+    }
+
+    let fetched = fetch_visitor_data(agent)?;
+    *visitor = Some(fetched.clone());
+    Ok(fetched)
+}
+
+fn fetch_visitor_data(agent: &Agent) -> Result<String, Box<dyn Error>> {
     let text = agent
         .get("https://www.youtube.com/sw.js_data")
         .header("User-Agent", USER_AGENT)
