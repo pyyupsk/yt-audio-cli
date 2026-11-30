@@ -296,7 +296,8 @@ fn save(agent: &Agent, input: &str, cli: &Cli) -> Result<Option<PathBuf>, Box<dy
         ]
     };
     let stream_ext = if audio.itag == 140 { "m4a" } else { "webm" };
-    let temp = std::env::temp_dir().join(format!("yt-audio-cli-{id}.{stream_ext}"));
+    // Kept next to the output, because /tmp is often in RAM.
+    let temp = cli.output.join(format!(".{id}.{stream_ext}"));
     let result = download::fetch(
         agent,
         &audio.url,
