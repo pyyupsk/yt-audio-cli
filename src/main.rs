@@ -14,9 +14,10 @@ use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, ValueEnum};
 use retry::retry;
@@ -265,8 +266,10 @@ fn save(agent: &Agent, input: &str, cli: &Cli) -> Result<Option<PathBuf>, Box<dy
             return Ok(None);
         }
 
-        write_to(&output, |part| format.convert(path, part, 0, &[]))?;
-        return Ok(Some(output));
+        let saved = write_to(&output, cli.force, |part| {
+            format.convert(path, part, 0, &[])
+        })?;
+        return Ok(Some(saved));
     }
 
     let (itags, ext) = cli.format.stream();
@@ -303,14 +306,13 @@ fn save(agent: &Agent, input: &str, cli: &Cli) -> Result<Option<PathBuf>, Box<dy
         cli.retries,
     )
     .and_then(|()| {
-        write_to(&output, |part| {
+        write_to(&output, cli.force, |part| {
             cli.format.convert(&temp, part, cli.mp3_kbps(), &tags)
         })
     });
     let _ = fs::remove_file(&temp);
-    result?;
 
-    Ok(Some(output))
+    Ok(Some(result?))
 }
 
 fn skip(output: &Path, force: bool) -> bool {
@@ -326,23 +328,71 @@ fn skip(output: &Path, force: bool) -> bool {
 }
 
 /// Writes next to `output` under a hidden name and renames it only when complete.
+/// Without `force`, a file that appeared meanwhile (another video with the same title) is kept
+/// and the new one gets ` (1)`, ` (2)`, ... like v0.2.3.
 fn write_to(
     output: &Path,
+    force: bool,
     write: impl FnOnce(&Path) -> Result<(), Box<dyn Error>>,
-) -> Result<(), Box<dyn Error>> {
-    let name = output.file_name().ok_or("output has no file name")?;
-    let part = output.with_file_name(format!(".{}.part", name.to_string_lossy()));
+) -> Result<PathBuf, Box<dyn Error>> {
+    static RENAME: Mutex<()> = Mutex::new(());
+    static PART: AtomicU64 = AtomicU64::new(0);
 
-    let result = write(&part).and_then(|()| Ok(fs::rename(&part, output)?));
+    let name = output.file_name().ok_or("output has no file name")?;
+    let n = PART.fetch_add(1, Ordering::Relaxed);
+    let part = output.with_file_name(format!(".{}.{n}.part", name.to_string_lossy()));
+
+    let result = write(&part).and_then(|()| {
+        let _lock = RENAME.lock().unwrap_or_else(PoisonError::into_inner);
+        let target = if force {
+            output.to_path_buf()
+        } else {
+            free_name(output)
+        };
+        fs::rename(&part, &target)?;
+        Ok(target)
+    });
     if result.is_err() {
         let _ = fs::remove_file(&part);
     }
     result
 }
 
+fn free_name(path: &Path) -> PathBuf {
+    if !path.exists() {
+        return path.to_path_buf();
+    }
+
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = path.extension().unwrap_or_default().to_string_lossy();
+    (1..=9999)
+        .map(|n| path.with_file_name(format!("{stem} ({n}).{ext}")))
+        .find(|p| !p.exists())
+        .unwrap_or_else(|| {
+            let millis = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis();
+            path.with_file_name(format!("{stem}_{millis}.{ext}"))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_a_name_that_is_taken() {
+        let dir = std::env::temp_dir().join("yt-audio-cli-test-names");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("song.mp3");
+
+        assert_eq!(free_name(&path), path);
+        fs::write(&path, "").unwrap();
+        fs::write(dir.join("song (1).mp3"), "").unwrap();
+        assert_eq!(free_name(&path), dir.join("song (2).mp3"));
+    }
 
     #[test]
     fn reads_batch_file_lines() {
