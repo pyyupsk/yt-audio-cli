@@ -1,0 +1,132 @@
+use std::error::Error;
+use std::fs::File;
+use std::io::{BufReader, BufWriter, Write};
+use std::path::Path;
+
+use matroska_demuxer::{Frame, MatroskaFile, TrackType};
+use ogg::writing::{PacketWriteEndInfo, PacketWriter};
+
+const SERIAL: u32 = 1;
+
+pub fn to_opus(input: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
+    let mut mkv = MatroskaFile::open(BufReader::new(File::open(input)?))?;
+    let track = mkv
+        .tracks()
+        .iter()
+        .find(|t| t.track_type() == TrackType::Audio && t.codec_id() == "A_OPUS")
+        .ok_or("no Opus audio track")?;
+    let number = track.track_number().get();
+    let head = track
+        .codec_private()
+        .ok_or("Opus track has no OpusHead")?
+        .to_vec();
+    if head.len() < 19 || !head.starts_with(b"OpusHead") {
+        return Err("invalid OpusHead".into());
+    }
+
+    let pre_skip = u64::from(u16::from_le_bytes([head[10], head[11]]));
+    let scale = mkv.info().timestamp_scale().get() as f64;
+    let end = mkv
+        .info()
+        .duration()
+        .map(|d| pre_skip + (d * scale * 48e-6).round() as u64);
+
+    let mut ogg = PacketWriter::new(BufWriter::new(File::create(output)?));
+    ogg.write_packet(head, SERIAL, PacketWriteEndInfo::EndPage, 0)?;
+    ogg.write_packet(opus_tags(), SERIAL, PacketWriteEndInfo::EndPage, 0)?;
+
+    // The last packet is held back so it can end the stream with a trimmed granule.
+    let mut granule = 0;
+    let mut pending: Option<(Vec<u8>, u64)> = None;
+    let mut frame = Frame::default();
+    while mkv.next_frame(&mut frame)? {
+        if frame.track != number {
+            continue;
+        }
+
+        if let Some((data, g)) = pending.take() {
+            ogg.write_packet(data, SERIAL, PacketWriteEndInfo::NormalPacket, g)?;
+        }
+        granule += samples(&frame.data);
+        pending = Some((std::mem::take(&mut frame.data), granule));
+    }
+
+    let (data, last) = pending.ok_or("Opus track has no audio")?;
+    let last = end.map_or(last, |e| e.min(last));
+    ogg.write_packet(data, SERIAL, PacketWriteEndInfo::EndStream, last)?;
+    ogg.into_inner().flush()?;
+
+    Ok(())
+}
+
+fn opus_tags() -> Vec<u8> {
+    let vendor = concat!("yt-audio-cli ", env!("CARGO_PKG_VERSION"));
+
+    [
+        b"OpusTags".as_slice(),
+        &(vendor.len() as u32).to_le_bytes(),
+        vendor.as_bytes(),
+        &0u32.to_le_bytes(),
+    ]
+    .concat()
+}
+
+/// Samples at 48 kHz in one Opus packet, from its TOC byte (RFC 6716 section 3.1).
+fn samples(packet: &[u8]) -> u64 {
+    let Some(&toc) = packet.first() else {
+        return 0;
+    };
+
+    let config = usize::from(toc >> 3);
+    let frame = match config {
+        0..=11 => [480, 960, 1920, 2880][config % 4],
+        12..=15 => [480, 960][config % 2],
+        _ => [120, 240, 480, 960][config % 4],
+    };
+    let frames = match toc & 3 {
+        0 => 1,
+        1 | 2 => 2,
+        _ => packet.get(1).map_or(0, |b| u64::from(b & 0x3f)),
+    };
+
+    frame * frames
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ogg::PacketReader;
+
+    #[test]
+    fn counts_samples_from_toc() {
+        assert_eq!(samples(&[0xfc]), 960);
+        assert_eq!(samples(&[0x70]), 480);
+        assert_eq!(samples(&[0x19, 0, 0]), 2880 * 2);
+        assert_eq!(samples(&[0xfb, 0x03]), 960 * 3);
+        assert_eq!(samples(&[]), 0);
+    }
+
+    #[test]
+    fn remuxes_webm_to_ogg_opus() {
+        let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tone.webm");
+        let output = std::env::temp_dir().join("yt-audio-cli-test-tone.opus");
+
+        to_opus(&input, &output).unwrap();
+
+        let mut reader = PacketReader::new(BufReader::new(File::open(&output).unwrap()));
+        let head = reader.read_packet().unwrap().unwrap();
+        let tags = reader.read_packet().unwrap().unwrap();
+        let mut last = None;
+        while let Some(p) = reader.read_packet().unwrap() {
+            last = Some(p);
+        }
+        let last = last.unwrap();
+        let pre_skip = u64::from(u16::from_le_bytes([head.data[10], head.data[11]]));
+
+        assert!(head.data.starts_with(b"OpusHead"));
+        assert!(tags.data.starts_with(b"OpusTags"));
+        assert!(last.last_in_stream());
+        // The fixture Matroska Duration is 1.008 s.
+        assert_eq!(last.absgp_page() - pre_skip, 48_384);
+    }
+}
