@@ -130,6 +130,7 @@ impl Pcm {
 
     pub fn next_block(&mut self) -> Result<Option<&[i16]>, Box<dyn Error>> {
         loop {
+            crate::stop::check()?;
             if !self.track.mkv.next_frame(&mut self.frame)? {
                 return Ok(None);
             }

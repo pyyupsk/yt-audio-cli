@@ -3,6 +3,8 @@ mod filename;
 mod mp3;
 mod mp4;
 mod retry;
+mod stop;
+mod ui;
 mod webm;
 mod youtube;
 
@@ -11,6 +13,8 @@ use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::thread;
 use std::time::Duration;
 
 use clap::{Parser, ValueEnum};
@@ -51,6 +55,10 @@ struct Cli {
     /// Do not write title and artist tags.
     #[arg(long)]
     no_metadata: bool,
+
+    /// Parallel downloads, 1-16.
+    #[arg(short, long, value_name = "N", default_value_t = 4, value_parser = clap::value_parser!(u8).range(1..=16))]
+    workers: u8,
 
     /// Retries per failed download, 0-10.
     #[arg(short, long, value_name = "N", default_value_t = 3, value_parser = clap::value_parser!(u8).range(0..=10))]
@@ -148,18 +156,36 @@ fn main() -> ExitCode {
         eprintln!("skip: {} duplicate URLs", count - inputs.len());
     }
 
-    for input in &inputs {
-        match save(&agent, input, &cli) {
-            Ok(Some(path)) => println!("{}", path.display()),
-            Ok(None) => {}
-            Err(e) => {
-                eprintln!("error: {input}: {e}");
-                failed = true;
-            }
-        }
-    }
+    stop::listen();
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(failed);
+    thread::scope(|scope| {
+        for _ in 0..usize::from(cli.workers).min(inputs.len()) {
+            scope.spawn(|| {
+                while let Some(input) = inputs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    if stop::requested() {
+                        break;
+                    }
 
-    if failed {
+                    match save(&agent, input, &cli) {
+                        Ok(Some(path)) => ui::output(path.display()),
+                        Ok(None) => {}
+                        Err(_) if stop::requested() => {}
+                        Err(e) => {
+                            ui::note(format!("error: {input}: {e}"));
+                            failed.store(true, Ordering::Relaxed);
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    if stop::requested() {
+        ui::note("stopped by Ctrl-C");
+        return ExitCode::from(130);
+    }
+    if failed.into_inner() {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
@@ -248,7 +274,7 @@ fn save(agent: &Agent, input: &str, cli: &Cli) -> Result<Option<PathBuf>, Box<dy
         cli.retries,
         Duration::from_secs(1),
         || youtube::audio(agent, id, itag),
-        |note| eprintln!("{note}"),
+        ui::note,
     )?;
     let output = cli
         .output
@@ -288,10 +314,10 @@ fn save(agent: &Agent, input: &str, cli: &Cli) -> Result<Option<PathBuf>, Box<dy
 fn skip(output: &Path, force: bool) -> bool {
     let skip = !force && output.exists();
     if skip {
-        eprintln!(
+        ui::note(format!(
             "skip: {} already exists, use --force to replace it",
             output.display()
-        );
+        ));
     }
 
     skip

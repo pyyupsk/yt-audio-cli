@@ -10,6 +10,7 @@ use ureq::Agent;
 
 use crate::retry::retry;
 use crate::youtube::USER_AGENT;
+use crate::{stop, ui};
 
 // YouTube throttles single requests for a whole stream, so read it in ranges.
 const CHUNK: u64 = 10_000_000;
@@ -31,7 +32,8 @@ pub fn fetch(
     } else {
         "{wide_msg} [{bar:25}] {bytes}/{total_bytes} {bytes_per_sec} {eta}"
     };
-    let bar = ProgressBar::new(size)
+    let bar = ui::BARS
+        .add(ProgressBar::new(size))
         .with_style(ProgressStyle::with_template(template)?)
         .with_message(label.to_owned());
 
@@ -55,7 +57,7 @@ fn fetch_ranges(
             retries,
             Duration::from_secs(1),
             || read_range(agent, url, size, &mut at, &mut file, bar),
-            |note| bar.println(note),
+            ui::note,
         )?;
     }
     file.flush()?;
@@ -82,6 +84,7 @@ fn read_range(
     let mut body = response.body_mut().as_reader();
     let mut buf = [0; 16 * 1024];
     loop {
+        stop::check()?;
         let read = body.read(&mut buf)?;
         if read == 0 {
             break;

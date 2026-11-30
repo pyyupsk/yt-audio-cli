@@ -15,7 +15,7 @@ pub fn retry<T>(
     let mut wait = base;
     for attempt in 1..=times {
         match op() {
-            Err(e) if retryable(e.as_ref()) => {
+            Err(e) if retryable(e.as_ref()) && !crate::stop::requested() => {
                 notify(format!(
                     "retry {attempt}/{times} in {}s: {e}",
                     wait.as_secs()
