@@ -107,8 +107,8 @@ mod tests {
 
     #[test]
     fn remuxes_fragmented_m4a_to_adts() {
-        let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tone.m4a");
-        let output = std::env::temp_dir().join("yt-audio-cli-test-tone.aac");
+        let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/alarm.m4a");
+        let output = std::env::temp_dir().join("yt-audio-cli-test-alarm.aac");
 
         to_aac(&input, &output).unwrap();
 
@@ -124,6 +124,6 @@ mod tests {
         }
 
         assert_eq!(at, data.len());
-        assert!(frames > 40);
+        assert_eq!(frames, 371);
     }
 }

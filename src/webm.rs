@@ -113,8 +113,8 @@ mod tests {
 
     #[test]
     fn remuxes_webm_to_ogg_opus() {
-        let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tone.webm");
-        let output = std::env::temp_dir().join("yt-audio-cli-test-tone.opus");
+        let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/alarm.webm");
+        let output = std::env::temp_dir().join("yt-audio-cli-test-alarm.opus");
 
         to_opus(&input, &output).unwrap();
 
@@ -131,7 +131,6 @@ mod tests {
         assert!(head.data.starts_with(b"OpusHead"));
         assert!(tags.data.starts_with(b"OpusTags"));
         assert!(last.last_in_stream());
-        // The fixture Matroska Duration is 1.008 s.
-        assert_eq!(last.absgp_page() - pre_skip, 48_384);
+        assert_eq!(last.absgp_page() - pre_skip, 411_528);
     }
 }
