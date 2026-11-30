@@ -24,6 +24,10 @@ struct Cli {
     /// Audio format.
     #[arg(short, long, value_enum, default_value_t = Format::Opus)]
     format: Format,
+
+    /// Folder for saved files.
+    #[arg(short, long, value_name = "DIR", default_value = ".")]
+    output: PathBuf,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -51,9 +55,14 @@ fn main() -> ExitCode {
         .build()
         .into();
 
+    if let Err(e) = fs::create_dir_all(&cli.output) {
+        eprintln!("error: {}: {e}", cli.output.display());
+        return ExitCode::FAILURE;
+    }
+
     let mut failed = false;
     for input in &cli.urls {
-        match save(&agent, input, cli.format) {
+        match save(&agent, input, cli.format, &cli.output) {
             Ok(Some(path)) => println!("{}", path.display()),
             Ok(None) => {}
             Err(e) => {
@@ -71,7 +80,12 @@ fn main() -> ExitCode {
 }
 
 /// Returns `None` when the output file already exists.
-fn save(agent: &Agent, input: &str, format: Format) -> Result<Option<PathBuf>, Box<dyn Error>> {
+fn save(
+    agent: &Agent,
+    input: &str,
+    format: Format,
+    dir: &Path,
+) -> Result<Option<PathBuf>, Box<dyn Error>> {
     let path = Path::new(input);
     if path.is_file() {
         let ext = match path.extension().and_then(|e| e.to_str()) {
@@ -79,7 +93,8 @@ fn save(agent: &Agent, input: &str, format: Format) -> Result<Option<PathBuf>, B
             Some("m4a") => "aac",
             _ => return Err("local file must be .webm or .m4a".into()),
         };
-        let output = path.with_extension(ext);
+        let name = path.file_stem().ok_or("local file has no name")?;
+        let output = dir.join(name).with_extension(ext);
         remux(path, &output)?;
         return Ok(Some(output));
     }
@@ -87,7 +102,7 @@ fn save(agent: &Agent, input: &str, format: Format) -> Result<Option<PathBuf>, B
     let (itag, stream_ext, ext) = format.stream();
     let id = youtube::video_id(input).ok_or("not a YouTube video URL or a .webm/.m4a file")?;
     let audio = youtube::audio(agent, id, itag)?;
-    let output = PathBuf::from(format!("{}.{ext}", filename::sanitize(&audio.title)));
+    let output = dir.join(format!("{}.{ext}", filename::sanitize(&audio.title)));
     if output.exists() {
         eprintln!("skip: {} already exists", output.display());
         return Ok(None);
