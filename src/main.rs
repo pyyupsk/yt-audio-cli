@@ -48,6 +48,7 @@ struct Cli {
 enum Format {
     Opus,
     Aac,
+    Wav,
 }
 
 impl Format {
@@ -56,6 +57,21 @@ impl Format {
         match self {
             Format::Opus => (251, "webm", "opus"),
             Format::Aac => (140, "m4a", "aac"),
+            Format::Wav => (251, "webm", "wav"),
+        }
+    }
+
+    /// AAC in ADTS and WAV have no place for tags, so `tags` only apply to Opus.
+    fn convert(
+        self,
+        input: &Path,
+        output: &Path,
+        tags: &[(&str, &str)],
+    ) -> Result<(), Box<dyn Error>> {
+        match self {
+            Format::Opus => webm::to_opus(input, output, tags),
+            Format::Aac => mp4::to_aac(input, output),
+            Format::Wav => webm::to_wav(input, output),
         }
     }
 }
@@ -97,18 +113,19 @@ fn main() -> ExitCode {
 fn save(agent: &Agent, input: &str, cli: &Cli) -> Result<Option<PathBuf>, Box<dyn Error>> {
     let path = Path::new(input);
     if path.is_file() {
-        let ext = match path.extension().and_then(|e| e.to_str()) {
-            Some("webm") => "opus",
-            Some("m4a") => "aac",
+        let format = match path.extension().and_then(|e| e.to_str()) {
+            Some("webm") => Format::Opus,
+            Some("m4a") => Format::Aac,
             _ => return Err("local file must be .webm or .m4a".into()),
         };
+        let (_, _, ext) = format.stream();
         let name = path.file_stem().ok_or("local file has no name")?;
         let output = cli.output.join(name).with_extension(ext);
         if skip(&output, cli.force) {
             return Ok(None);
         }
 
-        write_to(&output, |part| remux(path, part, &[]))?;
+        write_to(&output, |part| format.convert(path, part, &[]))?;
         return Ok(Some(output));
     }
 
@@ -144,7 +161,7 @@ fn save(agent: &Agent, input: &str, cli: &Cli) -> Result<Option<PathBuf>, Box<dy
         &audio.title,
         cli.retries,
     )
-    .and_then(|()| write_to(&output, |part| remux(&temp, part, &tags)));
+    .and_then(|()| write_to(&output, |part| cli.format.convert(&temp, part, &tags)));
     let _ = fs::remove_file(&temp);
     result?;
 
@@ -176,13 +193,4 @@ fn write_to(
         let _ = fs::remove_file(&part);
     }
     result
-}
-
-/// AAC in ADTS has no place for tags, so `tags` only apply to Opus.
-fn remux(input: &Path, output: &Path, tags: &[(&str, &str)]) -> Result<(), Box<dyn Error>> {
-    if input.extension().is_some_and(|e| e == "m4a") {
-        mp4::to_aac(input, output)
-    } else {
-        webm::to_opus(input, output, tags)
-    }
 }
