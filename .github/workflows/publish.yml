@@ -215,3 +215,36 @@ jobs:
             case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease) ;; esac
             gh release create "$GITHUB_REF_NAME" archives/* --verify-tag --generate-notes "${flags[@]}"
           fi
+
+  installs:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [pypi, npm, crates, release]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - uses: cargo-bins/cargo-binstall@4d49f1d1ac88532b821c23d8f99c7ead3753d536 # v1.29.0
+      - name: PyPI
+        run: .github/scripts/expect-version.sh "${GITHUB_REF_NAME#v}" uvx --refresh --from "yt-audio-cli==${GITHUB_REF_NAME#v}" yt-audio-cli --version
+      - name: npm
+        run: .github/scripts/expect-version.sh "${GITHUB_REF_NAME#v}" npx -y "@pyyupsk/yt-audio-cli@${GITHUB_REF_NAME#v}" --version
+      - name: crates.io and the GitHub release
+        run: |
+          .github/scripts/expect-version.sh "${GITHUB_REF_NAME#v}" cargo binstall -y --force --disable-strategies quick-install,compile "yt-audio-cli@${GITHUB_REF_NAME#v}"
+          yt-audio-cli --version
+      - name: Convert a file
+        run: |
+          yt-audio-cli -o out tests/fixtures/alarm.webm tests/fixtures/alarm.m4a
+          ls out/alarm.opus out/alarm.aac
