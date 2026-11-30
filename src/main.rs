@@ -20,7 +20,7 @@ use ureq::Agent;
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
-    /// YouTube video URLs.
+    /// YouTube video or playlist URLs.
     #[arg(required = true)]
     urls: Vec<String>,
 
@@ -111,7 +111,18 @@ fn main() -> ExitCode {
     }
 
     let mut failed = false;
+    let mut inputs = Vec::new();
     for input in &cli.urls {
+        match expand(&agent, input, cli.retries) {
+            Ok(items) => inputs.extend(items),
+            Err(e) => {
+                eprintln!("error: {input}: {e}");
+                failed = true;
+            }
+        }
+    }
+
+    for input in &inputs {
         match save(&agent, input, &cli) {
             Ok(Some(path)) => println!("{}", path.display()),
             Ok(None) => {}
@@ -130,6 +141,34 @@ fn main() -> ExitCode {
 }
 
 /// Returns `None` when the output file already exists.
+/// A playlist URL becomes one URL per video. A Mix (`list=RD...`) is generated per viewer, so only its video is kept.
+fn expand(agent: &Agent, input: &str, retries: u8) -> Result<Vec<String>, Box<dyn Error>> {
+    let Some(list) = youtube::playlist_id(input) else {
+        return Ok(vec![input.to_owned()]);
+    };
+
+    if list.starts_with("RD") {
+        if youtube::video_id(input).is_none() {
+            return Err("YouTube Mixes are not supported, use a video or playlist URL".into());
+        }
+        eprintln!("note: {input}: saving only the video, YouTube Mixes are not supported");
+        return Ok(vec![input.to_owned()]);
+    }
+
+    let ids = retry(
+        retries,
+        Duration::from_secs(1),
+        || youtube::playlist(agent, list),
+        |note| eprintln!("{note}"),
+    )?;
+    eprintln!("playlist {list}: {} videos", ids.len());
+
+    Ok(ids
+        .iter()
+        .map(|id| format!("https://www.youtube.com/watch?v={id}"))
+        .collect())
+}
+
 impl Cli {
     /// Same presets as v0.2.3.
     fn mp3_kbps(&self) -> u16 {
