@@ -10,10 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use ureq::Agent;
-
-const OPUS_ITAG: u64 = 251;
 
 /// Save audio from YouTube.
 #[derive(Parser)]
@@ -22,6 +20,26 @@ struct Cli {
     /// YouTube video URLs.
     #[arg(required = true)]
     urls: Vec<String>,
+
+    /// Audio format.
+    #[arg(short, long, value_enum, default_value_t = Format::Opus)]
+    format: Format,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Format {
+    Opus,
+    Aac,
+}
+
+impl Format {
+    /// YouTube itag, stream file extension and output file extension.
+    fn stream(self) -> (u64, &'static str, &'static str) {
+        match self {
+            Format::Opus => (251, "webm", "opus"),
+            Format::Aac => (140, "m4a", "aac"),
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -35,7 +53,7 @@ fn main() -> ExitCode {
 
     let mut failed = false;
     for input in &cli.urls {
-        match save(&agent, input) {
+        match save(&agent, input, cli.format) {
             Ok(Some(path)) => println!("{}", path.display()),
             Ok(None) => {}
             Err(e) => {
@@ -53,35 +71,41 @@ fn main() -> ExitCode {
 }
 
 /// Returns `None` when the output file already exists.
-fn save(agent: &Agent, input: &str) -> Result<Option<PathBuf>, Box<dyn Error>> {
+fn save(agent: &Agent, input: &str, format: Format) -> Result<Option<PathBuf>, Box<dyn Error>> {
     let path = Path::new(input);
-    match path.extension().and_then(|e| e.to_str()) {
-        Some("webm") if path.is_file() => {
-            let output = path.with_extension("opus");
-            webm::to_opus(path, &output)?;
-            return Ok(Some(output));
-        }
-        Some("m4a") if path.is_file() => {
-            let output = path.with_extension("aac");
-            mp4::to_aac(path, &output)?;
-            return Ok(Some(output));
-        }
-        _ => {}
+    if path.is_file() {
+        let ext = match path.extension().and_then(|e| e.to_str()) {
+            Some("webm") => "opus",
+            Some("m4a") => "aac",
+            _ => return Err("local file must be .webm or .m4a".into()),
+        };
+        let output = path.with_extension(ext);
+        remux(path, &output)?;
+        return Ok(Some(output));
     }
 
+    let (itag, stream_ext, ext) = format.stream();
     let id = youtube::video_id(input).ok_or("not a YouTube video URL or a .webm/.m4a file")?;
-    let audio = youtube::audio(agent, id, OPUS_ITAG)?;
-    let output = PathBuf::from(format!("{}.opus", filename::sanitize(&audio.title)));
+    let audio = youtube::audio(agent, id, itag)?;
+    let output = PathBuf::from(format!("{}.{ext}", filename::sanitize(&audio.title)));
     if output.exists() {
         eprintln!("skip: {} already exists", output.display());
         return Ok(None);
     }
 
-    let temp = std::env::temp_dir().join(format!("yt-audio-cli-{id}.webm"));
-    let result = download::fetch(agent, &audio.url, audio.size, &temp)
-        .and_then(|()| webm::to_opus(&temp, &output));
+    let temp = std::env::temp_dir().join(format!("yt-audio-cli-{id}.{stream_ext}"));
+    let result =
+        download::fetch(agent, &audio.url, audio.size, &temp).and_then(|()| remux(&temp, &output));
     let _ = fs::remove_file(&temp);
     result?;
 
     Ok(Some(output))
+}
+
+fn remux(input: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
+    if input.extension().is_some_and(|e| e == "m4a") {
+        mp4::to_aac(input, output)
+    } else {
+        webm::to_opus(input, output)
+    }
 }
