@@ -1,6 +1,7 @@
 mod download;
 mod filename;
 mod mp4;
+mod retry;
 mod webm;
 mod youtube;
 
@@ -11,6 +12,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Parser, ValueEnum};
+use retry::retry;
 use ureq::Agent;
 
 /// Save audio from YouTube.
@@ -32,6 +34,10 @@ struct Cli {
     /// Download even if the file exists.
     #[arg(short = 'F', long)]
     force: bool,
+
+    /// Retries per failed download, 0-10.
+    #[arg(short, long, value_name = "N", default_value_t = 3, value_parser = clap::value_parser!(u8).range(0..=10))]
+    retries: u8,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -98,13 +104,18 @@ fn save(agent: &Agent, input: &str, cli: &Cli) -> Result<Option<PathBuf>, Box<dy
             return Ok(None);
         }
 
-        remux(path, &output)?;
+        write_to(&output, |part| remux(path, part))?;
         return Ok(Some(output));
     }
 
     let (itag, stream_ext, ext) = cli.format.stream();
     let id = youtube::video_id(input).ok_or("not a YouTube video URL or a .webm/.m4a file")?;
-    let audio = youtube::audio(agent, id, itag)?;
+    let audio = retry(
+        cli.retries,
+        Duration::from_secs(1),
+        || youtube::audio(agent, id, itag),
+        |note| eprintln!("{note}"),
+    )?;
     let output = cli
         .output
         .join(format!("{}.{ext}", filename::sanitize(&audio.title)));
@@ -113,8 +124,15 @@ fn save(agent: &Agent, input: &str, cli: &Cli) -> Result<Option<PathBuf>, Box<dy
     }
 
     let temp = std::env::temp_dir().join(format!("yt-audio-cli-{id}.{stream_ext}"));
-    let result = download::fetch(agent, &audio.url, audio.size, &temp, &audio.title)
-        .and_then(|()| remux(&temp, &output));
+    let result = download::fetch(
+        agent,
+        &audio.url,
+        audio.size,
+        &temp,
+        &audio.title,
+        cli.retries,
+    )
+    .and_then(|()| write_to(&output, |part| remux(&temp, part)));
     let _ = fs::remove_file(&temp);
     result?;
 
@@ -131,6 +149,21 @@ fn skip(output: &Path, force: bool) -> bool {
     }
 
     skip
+}
+
+/// Writes next to `output` under a hidden name and renames it only when complete.
+fn write_to(
+    output: &Path,
+    write: impl FnOnce(&Path) -> Result<(), Box<dyn Error>>,
+) -> Result<(), Box<dyn Error>> {
+    let name = output.file_name().ok_or("output has no file name")?;
+    let part = output.with_file_name(format!(".{}.part", name.to_string_lossy()));
+
+    let result = write(&part).and_then(|()| Ok(fs::rename(&part, output)?));
+    if result.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    result
 }
 
 fn remux(input: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
