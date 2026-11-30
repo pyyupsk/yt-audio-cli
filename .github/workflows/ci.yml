@@ -20,7 +20,8 @@ jobs:
       - run: cargo fmt --check
       - run: cargo lint
 
-  test:
+  tests:
+    name: test (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -39,3 +40,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+
+  # Branch protection requires one check named `test`.
+  test:
+    if: always()
+    needs: [lint, tests, deny]
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" = false
