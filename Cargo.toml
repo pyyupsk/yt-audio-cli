@@ -1,6 +1,6 @@
 [package]
 name = "yt-audio-cli"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 edition = "2024"
 license = "MIT"
 description = "Save audio from YouTube as Opus, AAC, MP3 or WAV, with no yt-dlp or FFmpeg"
