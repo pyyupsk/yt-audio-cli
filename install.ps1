@@ -1,6 +1,6 @@
 # Installs yt-audio-cli from GitHub Releases on Windows.
 #
-#   irm https://raw.githubusercontent.com/pyyupsk/yt-audio-cli/main/install.ps1 | iex
+#   irm https://fasu.dev/yt-audio-cli.ps1 | iex
 #
 # YT_AUDIO_CLI_VERSION         version to install, such as 1.0.1 (default: latest)
 # YT_AUDIO_CLI_INSTALL_DIR     folder for the binary (default: %LOCALAPPDATA%\Programs\yt-audio-cli)

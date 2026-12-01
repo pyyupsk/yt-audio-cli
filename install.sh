@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs yt-audio-cli from GitHub Releases on macOS and Linux.
 #
-#   curl -fsSL https://raw.githubusercontent.com/pyyupsk/yt-audio-cli/main/install.sh | sh
+#   curl -fsSL https://fasu.dev/yt-audio-cli.sh | sh
 #
 # YT_AUDIO_CLI_VERSION         version to install, such as 1.0.1 (default: latest)
 # YT_AUDIO_CLI_INSTALL_DIR     folder for the binary (default: ~/.local/bin)
