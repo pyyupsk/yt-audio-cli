@@ -1,117 +1,250 @@
-name: Publish to PyPI
+name: Publish
 
+# A tag `v*` publishes. A manual run only builds, to try the pipeline.
 on:
   push:
-    tags:
-      - "v*"
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  verify-version:
+  version:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-
-      - name: Verify version consistency
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tag matches Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          # Extract version from tag (remove 'v' prefix)
-          TAG_VERSION="${GITHUB_REF_NAME#v}"
-          echo "Tag version: $TAG_VERSION"
-
-          # Check pyproject.toml
-          PYPROJECT_VERSION=$(grep -Po '(?<=^version = ")[^"]+' pyproject.toml)
-          echo "pyproject.toml version: $PYPROJECT_VERSION"
-          if [ "$TAG_VERSION" != "$PYPROJECT_VERSION" ]; then
-            echo "::error::Version mismatch: tag ($TAG_VERSION) != pyproject.toml ($PYPROJECT_VERSION)"
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
             exit 1
           fi
-
-          # Check README.md metadata block
-          README_VERSION=$(grep -Po '(?<="version": ")[^"]+' README.md)
-          echo "README.md version: $README_VERSION"
-          if [ "$TAG_VERSION" != "$README_VERSION" ]; then
-            echo "::error::Version mismatch: tag ($TAG_VERSION) != README.md ($README_VERSION)"
-            exit 1
-          fi
-
-          echo "✓ All versions match: $TAG_VERSION"
 
   build:
-    needs: verify-version
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            manylinux: musllinux_1_2
+            runs: true
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            manylinux: musllinux_1_2
+            runs: true
+          # pip on glibc Linux only installs manylinux wheels.
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            manylinux: "2_17"
+            runs: true
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            manylinux: "2_17"
+            runs: true
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            manylinux: auto
+            runs: true
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            manylinux: auto
+            runs: true
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            manylinux: auto
+            runs: true
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux }}
+          args: --release --locked --out dist
+      - name: Collect the binary
+        shell: bash
+        run: |
+          ext=""
+          if [ "${{ runner.os }}" = Windows ]; then ext=.exe; fi
+          cp "target/${{ matrix.target }}/release/yt-audio-cli$ext" "dist/yt-audio-cli-${{ matrix.target }}$ext"
+      - name: Try the binary
+        if: matrix.runs
+        shell: bash
+        run: |
+          bin=$(ls dist/yt-audio-cli-${{ matrix.target }}*)
+          "$bin" --version
+          "$bin" -o out tests/fixtures/alarm.webm tests/fixtures/alarm.m4a
+          ls out/alarm.opus out/alarm.aac
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-${{ matrix.target }}
+          path: dist/*
+
+  sdist:
+    needs: version
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@cec208311dfd045dd5311c1add060b2062131d57 # v8.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          version: "latest"
-
-      - name: Set up Python
-        run: uv python install 3.12
-
-      - name: Sync dependencies
-        run: uv sync
-
-      - name: Verify uv.lock is up to date
-        run: |
-          if ! git diff --quiet uv.lock; then
-            echo "::error::uv.lock is out of sync. Run 'uv sync' and commit the changes."
-            exit 1
-          fi
-
-      - name: Build package
-        run: uv build
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+          persist-credentials: false
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
-          name: dist
-          path: dist/
+          command: sdist
+          args: --out dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sdist
+          path: dist/*.tar.gz
 
-  publish:
-    needs: build
+  pypi:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, sdist]
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
       id-token: write
     steps:
-      - name: Download artifacts
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: dist
-          path: dist/
+          path: dist
+          merge-multiple: true
+      - name: Keep only wheels and the sdist
+        run: find dist -type f ! -name '*.whl' ! -name '*.tar.gz' -delete
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
-      - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+  npm:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: npm install --global --ignore-scripts npm@11.16.0 # trusted publishing needs npm 11.5.1 or later
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: build-*
+          path: binaries
+          merge-multiple: true
+      - name: Publish platform packages, then the main package
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          tag=latest
+          case "$version" in *-*) tag=next ;; esac
+          node npm/pack.mjs "$version" binaries packages
+          for dir in packages/*-*/ packages/main/; do
+            name=$(node -p "require('./$dir/package.json').name")
+            if npm view "$name@$version" version >/dev/null 2>&1; then
+              echo "$name@$version is already published"
+              continue
+            fi
+            (cd "$dir" && npm publish --provenance --access public --tag "$tag")
+          done
+
+  crates:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - name: Skip a version that is already published
+        id: published
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          code=$(curl -s -o /dev/null -w '%{http_code}' -A "release-check" \
+            "https://crates.io/api/v1/crates/yt-audio-cli/$version")
+          echo "exists=$([ "$code" = 200 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        if: steps.published.outputs.exists == 'false'
+        id: auth
+      - if: steps.published.outputs.exists == 'false'
+        run: cargo publish --locked
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
 
   release:
+    if: startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      id-token: write
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-
-      - name: Setup Node.js
-        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          node-version: "lts/*"
-
-      - name: Generate changelog
-        run: npx changelogithub
+          pattern: build-*
+          path: binaries
+          merge-multiple: true
+      - run: .github/scripts/archive.sh binaries archives
+      - name: Create the release, or update its files on a rerun
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" archives/* --clobber
+          else
+            flags=()
+            case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease) ;; esac
+            gh release create "$GITHUB_REF_NAME" archives/* --verify-tag --generate-notes "${flags[@]}"
+          fi
 
-      - name: Download artifacts
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+  installs:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [pypi, npm, crates, release]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          name: dist
-          path: dist/
-
-      - name: Upload release assets
-        uses: softprops/action-gh-release@b4309332981a82ec1c5618f44dd2e27cc8bfbfda # v3.0.0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          files: dist/*
+          node-version: 24
+      - uses: cargo-bins/cargo-binstall@4d49f1d1ac88532b821c23d8f99c7ead3753d536 # v1.29.0
+      - name: PyPI
+        run: .github/scripts/expect-version.sh "${GITHUB_REF_NAME#v}" uvx --refresh --from "yt-audio-cli==${GITHUB_REF_NAME#v}" yt-audio-cli --version
+      - name: npm
+        run: .github/scripts/expect-version.sh "${GITHUB_REF_NAME#v}" npx -y "@pyyupsk/yt-audio-cli@${GITHUB_REF_NAME#v}" --version
+      - name: crates.io and the GitHub release
+        run: |
+          .github/scripts/expect-version.sh "${GITHUB_REF_NAME#v}" cargo binstall -y --force --disable-strategies quick-install,compile "yt-audio-cli@${GITHUB_REF_NAME#v}"
+          yt-audio-cli --version
+      - name: Convert a file
+        run: |
+          yt-audio-cli -o out tests/fixtures/alarm.webm tests/fixtures/alarm.m4a
+          ls out/alarm.opus out/alarm.aac

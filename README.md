@@ -1,214 +1,101 @@
 # yt-audio-cli
 
+[![PyPI version](https://img.shields.io/pypi/v/yt-audio-cli?label=pypi&logo=pypi&logoColor=white)](https://pypi.org/project/yt-audio-cli/)
+[![NPM version](https://img.shields.io/npm/v/@pyyupsk/yt-audio-cli?label=npm&logo=npm&logoColor=white)](https://www.npmjs.com/package/@pyyupsk/yt-audio-cli)
+[![Crates.io version](https://img.shields.io/crates/v/yt-audio-cli?label=crates.io&logo=rust&logoColor=white)](https://crates.io/crates/yt-audio-cli)
 [![CI](https://github.com/pyyupsk/yt-audio-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/pyyupsk/yt-audio-cli/actions/workflows/ci.yml)
-[![codecov](https://codecov.io/gh/pyyupsk/yt-audio-cli/graph/badge.svg?token=hvB8RREdML)](https://codecov.io/gh/pyyupsk/yt-audio-cli)
-[![PyPI](https://img.shields.io/pypi/v/yt-audio-cli)](https://pypi.org/project/yt-audio-cli/)
-[![Python](https://img.shields.io/pypi/pyversions/yt-audio-cli)](https://pypi.org/project/yt-audio-cli/)
-[![License](https://img.shields.io/github/license/pyyupsk/yt-audio-cli)](LICENSE)
+[![License](https://img.shields.io/github/license/pyyupsk/yt-audio-cli)](https://github.com/pyyupsk/yt-audio-cli/blob/main/LICENSE)
 
-A simple command-line tool for downloading audio from YouTube and other sites.
+Save audio from YouTube as Opus, AAC, MP3 or WAV, with no yt-dlp or FFmpeg.
 
-## What This Is
+[📝 Changelog](https://github.com/pyyupsk/yt-audio-cli/releases) · [🐛 Issues](https://github.com/pyyupsk/yt-audio-cli/issues)
 
-yt-audio-cli is an opinionated wrapper around [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [FFmpeg](https://ffmpeg.org/), designed specifically for audio downloads. It provides sensible defaults and a streamlined interface for common audio extraction tasks.
+## Features
 
-- **yt-dlp** handles all video/audio downloading and site support (1000+ sites)
-- **FFmpeg** handles audio conversion and processing
-- **yt-audio-cli** ties them together with audio-focused defaults and a simplified CLI
+- 📦 One binary. It needs no Python, yt-dlp or FFmpeg
+- ⚡ Starts in about 1 ms and uses about 10 MB of memory
+- 🎧 Opus and AAC come straight from YouTube, with no second encode
+- 📃 Videos, playlists and a batch file of URLs, with parallel downloads
+- 🔁 A dropped connection resumes from the last byte
+- 🏷️ Writes the title and channel as tags in Opus and MP3 files
+- 🧹 Ctrl-C deletes the files that did not finish
+- 🌍 Linux, macOS and Windows, on x86_64 and arm64
 
-If you need advanced features like video downloads, custom format selection, or fine-grained control, use yt-dlp directly.
+## Install
 
-## Quick Start
-
-```bash
-# Install
-pip install yt-audio-cli
-
-# Download audio
-yt-audio-cli https://youtube.com/watch?v=VIDEO_ID
+```sh
+uv tool install yt-audio-cli          # or: pipx install yt-audio-cli
+npm install -g @pyyupsk/yt-audio-cli  # or: pnpm add -g, bun add -g
+cargo binstall yt-audio-cli           # or: cargo install yt-audio-cli (needs a C compiler)
 ```
 
-## Requirements
+All of them install the same binary. To run it once, use `uvx yt-audio-cli`, `npx @pyyupsk/yt-audio-cli` or `bunx @pyyupsk/yt-audio-cli`.
 
-**FFmpeg** must be installed on your system for audio conversion:
-
-- **Windows**: `winget install FFmpeg` or download from [ffmpeg.org](https://ffmpeg.org/download.html)
-- **macOS**: `brew install ffmpeg`
-- **Linux**: `sudo apt install ffmpeg` (Debian/Ubuntu) or `sudo dnf install ffmpeg` (Fedora)
-
-yt-dlp is installed automatically as a Python dependency.
-
-## Installation
-
-```bash
-pip install yt-audio-cli
-```
-
-Or with [uv](https://docs.astral.sh/uv/):
-
-```bash
-uv tool install yt-audio-cli
-```
+Each [release](https://github.com/pyyupsk/yt-audio-cli/releases) also has an archive for every system, with a `SHA256SUMS` file.
 
 ## Usage
 
-### Download Audio
-
-```bash
-# Single video (saves as MP3 by default)
-yt-audio-cli https://youtube.com/watch?v=VIDEO_ID
-
-# Multiple videos (downloaded in parallel)
-yt-audio-cli URL1 URL2 URL3
-
-# Entire playlist
-yt-audio-cli https://youtube.com/playlist?list=PLAYLIST_ID
-
-# From a batch file (one URL per line)
-yt-audio-cli --batch urls.txt
+```sh
+yt-audio-cli https://youtu.be/E-TVrIwwmpc
 ```
 
-### Choose Format
+The file goes into the current folder, named after the video title.
 
-```bash
-yt-audio-cli -f opus URL   # Opus (smallest size)
-yt-audio-cli -f aac URL    # AAC
-yt-audio-cli -f mp3 URL    # MP3 (default)
-yt-audio-cli -f wav URL    # WAV (lossless)
-```
+```sh
+# Several videos, or a whole playlist
+yt-audio-cli URL1 URL2
+yt-audio-cli "https://www.youtube.com/playlist?list=PLAYLIST_ID"
 
-### Choose Quality
-
-```bash
-yt-audio-cli -q best URL    # Highest quality (default)
-yt-audio-cli -q good URL    # Balanced
-yt-audio-cli -q small URL   # Smallest file size
-
-# Or set exact bitrate (32-320 kbps)
-yt-audio-cli -b 256 URL
-```
-
-### Save Location
-
-```bash
-# Save to specific folder
-yt-audio-cli -o ~/Music URL
-
-# Default: current directory
-```
-
-### Skip Metadata
-
-```bash
-# Don't embed title/artist in the file
-yt-audio-cli --no-metadata URL
-```
-
-### Parallel Downloads
-
-```bash
-# Use 8 concurrent workers (default: 4)
-yt-audio-cli -w 8 URL1 URL2 URL3
-
-# Single-threaded download
-yt-audio-cli -w 1 URL
-```
-
-### Batch File
-
-```bash
-# Download from a file containing URLs (one per line)
+# URLs from a file, one per line. Lines that start with # are skipped
 yt-audio-cli --batch urls.txt
 
-# Combine batch file with additional URLs
-yt-audio-cli --batch urls.txt https://youtube.com/watch?v=EXTRA
+# Another format and folder
+yt-audio-cli -f mp3 -o ~/Music URL
 ```
 
-Batch file format:
+## CLI
 
-```text
-# Comments start with #
-https://youtube.com/watch?v=VIDEO1
-https://youtube.com/watch?v=VIDEO2
+| Option                   | Does                                                              |
+| ------------------------ | ----------------------------------------------------------------- |
+| `-f, --format <FORMAT>`  | `opus` (default), `aac`, `mp3` or `wav`                           |
+| `-o, --output <DIR>`     | Folder for saved files. Default: the current folder               |
+| `-b, --batch <FILE>`     | Reads URLs from a text file, one per line                         |
+| `-F, --force`            | If the file exists, replaces it                                   |
+| `-q, --quality <PRESET>` | MP3 only: `best` (320 kbps, default), `good` (192), `small` (128) |
+| `--bitrate <KBPS>`       | MP3 only: 32 to 320 kbps. Overrides `--quality`                   |
+| `--no-metadata`          | Writes no title and artist tags                                   |
+| `-w, --workers <N>`      | Parallel downloads, 1 to 16. Default: 4                           |
+| `-r, --retries <N>`      | Retries per failed download, 0 to 10. Default: 3                  |
+| `-V, --version`          | Prints the version                                                |
 
-# Blank lines are ignored
-https://youtube.com/watch?v=VIDEO3
-```
+Some older videos have no Opus stream. For these, yt-audio-cli uses the AAC stream. If you asked for `opus`, it encodes the AAC to Opus at 128 kbps and prints a note. AAC and WAV files have no place for tags.
 
-### Retry Failed Downloads
+| Exit code | Means                                                          |
+| --------- | -------------------------------------------------------------- |
+| `0`       | All files were saved or were already there                     |
+| `1`       | At least one URL failed                                        |
+| `2`       | No URLs were given, or yt-audio-cli cannot read the batch file |
+| `130`     | Stopped with Ctrl-C. Press it twice to quit at once            |
 
-```bash
-# Retry failed downloads up to 5 times (default: 3)
-yt-audio-cli -r 5 URL
+## Moving from 0.2.x
 
-# Disable retries
-yt-audio-cli -r 0 URL
-```
+Version 1.0 is a rewrite in Rust that supports YouTube only.
 
-## Options
+- The default format is now `opus`, not `mp3`. Use `-f mp3` to keep the old result
+- `-q` and `--bitrate` now apply to MP3 only. Opus and AAC keep the quality of the YouTube stream
+- Print the version with `-V`. The old `-v` is gone
+- File names, `--batch`, `-o`, `-F`, `-w`, `-r` and `--no-metadata` work as before
 
-| Option          | Short | Description                        | Default     |
-| --------------- | ----- | ---------------------------------- | ----------- |
-| `--format`      | `-f`  | Audio format (mp3, aac, opus, wav) | mp3         |
-| `--output`      | `-o`  | Output directory                   | Current dir |
-| `--quality`     | `-q`  | Quality preset (best, good, small) | best        |
-| `--bitrate`     |       | Exact bitrate in kbps (32-320)     | -           |
-| `--workers`     | `-w`  | Concurrent download workers (1-16) | 4           |
-| `--retries`     | `-r`  | Retry attempts for failures (0-10) | 3           |
-| `--batch`       | `-b`  | Path to file containing URLs       | -           |
-| `--no-metadata` |       | Skip embedding metadata            | -           |
-| `--force`       | `-F`  | Re-download even if file exists    | -           |
-| `--version`     | `-v`  | Show version                       | -           |
-| `--help`        |       | Show help                          | -           |
+The last Python version is [`v0.2.4`](https://github.com/pyyupsk/yt-audio-cli/tree/v0.2.4).
 
-> **Note:** By default, files that already exist in the output directory are skipped. Use `--force` to re-download them.
+## Why?
 
-## Troubleshooting
+yt-dlp supports more than 1,000 sites and needs Python and FFmpeg for audio. yt-audio-cli does one job: it saves YouTube audio. It asks YouTube for the streams the way the YouTube app for Apple Vision Pro does, so it does not need a JavaScript runtime. Opus and AAC files are copied as they are, not encoded again.
 
-**"FFmpeg not found"**
-Install FFmpeg using the instructions in [Requirements](#requirements).
-
-**"Video unavailable"**
-The video may be private, age-restricted, or region-locked. This is a limitation of the source site, not yt-dlp or this tool.
-
-**"Signature solving failed" / JS challenge warnings**
-YouTube uses JavaScript challenges to protect some video formats. You may see warnings like:
-
-```bash
-yt-dlp: [youtube] Signature solving failed: Some formats may be missing.
-```
-
-Downloads usually still work (yt-dlp falls back to alternative formats), but to resolve these warnings:
-
-- **Install Deno** (recommended): `curl -fsSL https://deno.land/install.sh | sh`
-- **Or download the solver**: `yt-dlp --remote-components ejs:github`
-
-See [yt-dlp EJS wiki](https://github.com/yt-dlp/yt-dlp/wiki/EJS) for more details.
-
-**Download fails**
-Check your internet connection and verify the URL is correct. If the issue persists, ensure yt-dlp is up to date: `pip install -U yt-dlp`
-
-## Metadata
-
-```python
-__metadata__ = {
-    "name": "yt-audio-cli",
-    "version": "0.2.4",
-    "author": "pyyupsk",
-    "license": "MIT",
-    "python": ">=3.12",
-    "repository": "github.com/pyyupsk/yt-audio-cli",
-}
-```
-
-## Disclaimer
-
-> [!IMPORTANT]
-> This tool is intended for downloading content you have the right to access. Respect copyright laws and the terms of service of the platforms you use.
-
-> [!CAUTION]
-> The authors are not responsible for any misuse of this software.
+YouTube changes its systems often. If downloads stop working, update to the latest version. If that does not help, [open an issue](https://github.com/pyyupsk/yt-audio-cli/issues).
 
 ## License
 
-This project is licensed under the [MIT License](LICENSE).
+[MIT](https://github.com/pyyupsk/yt-audio-cli/blob/main/LICENSE) License © 2026 [Pongsakorn Thipayanate](https://github.com/pyyupsk)
+
+The binary includes [LAME](https://lame.sourceforge.io/) for MP3, under the LGPL. The full source is in this repository, so you can build the binary with your own copy of LAME.
