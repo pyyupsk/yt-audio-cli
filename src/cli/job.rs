@@ -82,13 +82,13 @@ fn save_video(
     result.map(|path| Some((audio.title, path)))
 }
 
-/// Remuxes without re-encoding and without tags, since a local file has no title to use.
+/// Writes no tags, since a local file has no title to use.
 fn save_local(
     path: &Path,
     source: Source,
     settings: &Settings,
 ) -> Result<Option<(String, PathBuf)>, Box<dyn Error>> {
-    let encoding = Encoding::remux_of(source);
+    let encoding = settings.encoding;
     let stem = path.file_stem().ok_or("local file has no name")?;
     let title = stem.to_string_lossy().into_owned();
     let name = format!("{title}.{}", encoding.ext());
@@ -109,7 +109,7 @@ mod tests {
     use crate::testing::{client, fixture, temp};
 
     #[test]
-    fn remuxes_local_files_and_numbers_repeats() {
+    fn converts_local_files_to_the_chosen_format() {
         let output = temp("job");
         fs::create_dir_all(&output).unwrap();
         let dotted = output.join("my.song.webm");
@@ -130,15 +130,15 @@ mod tests {
 
         assert_eq!(
             save_local(dotted.clone(), Source::Opus),
-            Some(settings.output.join("my.song.opus"))
+            Some(settings.output.join("my.song.mp3"))
         );
         assert_eq!(
             save_local(fixture("alarm.m4a"), Source::Aac),
-            Some(settings.output.join("alarm.aac"))
+            Some(settings.output.join("alarm.mp3"))
         );
         assert_eq!(
             save_local(dotted, Source::Opus),
-            Some(settings.output.join("my.song (1).opus"))
+            Some(settings.output.join("my.song (1).mp3"))
         );
         assert_eq!(fs::read_dir(&settings.output).unwrap().count(), 3);
     }
