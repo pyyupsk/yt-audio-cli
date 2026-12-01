@@ -97,20 +97,29 @@ if [ "${YT_AUDIO_CLI_NO_MODIFY_PATH:-}" = 1 ]; then
   exit 0
 fi
 
-line="export PATH=\"$dir:\$PATH\""
+# Single quotes keep a `$` or `"` in the folder name from being expanded later.
+quoted="'$(printf '%s' "$dir" | sed "s/'/'\\\\''/g")'"
+line="export PATH=$quoted:\"\$PATH\""
 case ${SHELL:-} in
-  */zsh) rc=$HOME/.zshrc ;;
+  */zsh) rc=${ZDOTDIR:-$HOME}/.zshrc ;;
   */bash) rc=$HOME/.bashrc ;;
   */fish)
-    rc=$HOME/.config/fish/conf.d/yt-audio-cli.fish
-    line="fish_add_path \"$dir\""
+    rc=${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/yt-audio-cli.fish
+    line="fish_add_path $quoted"
     ;;
   *) rc=$HOME/.profile ;;
 esac
 
-# macOS Terminal opens login shells, which read .bash_profile, not .bashrc.
+# macOS Terminal opens login shells. Bash reads only the first of these that exists,
+# so a new .bash_profile would hide an existing .profile.
 if [ "$rc" = "$HOME/.bashrc" ] && [ "$os" = apple-darwin ]; then
   rc=$HOME/.bash_profile
+  for file in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+    if [ -e "$file" ]; then
+      rc=$file
+      break
+    fi
+  done
 fi
 
 mkdir -p "$(dirname "$rc")"
