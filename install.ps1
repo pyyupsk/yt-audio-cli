@@ -26,14 +26,26 @@
     $base = "https://github.com/$repo/releases/latest/download"
   }
 
-  # Download and check it.
+  # Download and check it. GitHub downloads sometimes fail once, so try 3 times.
+
+  function Get-File($url, $path) {
+    foreach ($attempt in 1..3) {
+      try {
+        Invoke-WebRequest $url -OutFile $path -UseBasicParsing
+        return
+      } catch {
+        if ($attempt -eq 3) { throw }
+        Start-Sleep -Seconds $attempt
+      }
+    }
+  }
 
   $tmp = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid())
   New-Item -ItemType Directory -Path $tmp | Out-Null
   try {
     Write-Host "Downloading $archive"
-    Invoke-WebRequest "$base/$archive" -OutFile "$tmp\$archive" -UseBasicParsing
-    Invoke-WebRequest "$base/SHA256SUMS" -OutFile "$tmp\SHA256SUMS" -UseBasicParsing
+    Get-File "$base/$archive" "$tmp\$archive"
+    Get-File "$base/SHA256SUMS" "$tmp\SHA256SUMS"
 
     $line = Get-Content "$tmp\SHA256SUMS" | Where-Object { $_.EndsWith(" $archive") }
     $expected = "$line".Split(' ')[0]
