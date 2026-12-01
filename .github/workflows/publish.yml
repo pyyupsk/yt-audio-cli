@@ -249,7 +249,9 @@ jobs:
       # npx caches an install that missed a platform package not yet on the registry, so each try
       # starts without that cache.
       - name: npm
-        run: .github/scripts/expect-version.sh "${GITHUB_REF_NAME#v}" bash -c 'rm -rf "$(npm config get cache)/_npx" && npx -y --prefer-online "@pyyupsk/yt-audio-cli@$0" --version' "${GITHUB_REF_NAME#v}"
+        run: |
+          # shellcheck disable=SC2016 # the inner bash expands these, not this shell
+          .github/scripts/expect-version.sh "${GITHUB_REF_NAME#v}" bash -c 'rm -rf "$(npm config get cache)/_npx" && npx -y --prefer-online "@pyyupsk/yt-audio-cli@$0" --version' "${GITHUB_REF_NAME#v}"
       - name: crates.io and the GitHub release
         run: |
           .github/scripts/expect-version.sh "${GITHUB_REF_NAME#v}" cargo binstall -y --force --disable-strategies quick-install,compile "yt-audio-cli@${GITHUB_REF_NAME#v}"
