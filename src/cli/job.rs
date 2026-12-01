@@ -68,12 +68,15 @@ fn save_video(
         .join(format!(".{id}-{}.{}", process::id(), audio.source.ext()));
     let bar = progress::download_bar(audio.size, &audio.title);
     let fetched = client.download(&audio.url, audio.size, &stream, &|bytes| bar.inc(bytes));
-    bar.finish_and_clear();
+    if fetched.is_ok() {
+        progress::converting(&bar, encoding.ext());
+    }
     let result = fetched.and_then(|()| {
         write_to(&output, settings.force, |part| {
             encoding.write(audio.source, &stream, part, &tags)
         })
     });
+    bar.finish_and_clear();
     let _ = fs::remove_file(&stream);
 
     result.map(|path| Some((audio.title, path)))
