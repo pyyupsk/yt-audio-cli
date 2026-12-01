@@ -20,12 +20,12 @@ pub struct Settings {
     pub tags: bool,
 }
 
-/// `None` when the output already exists.
+/// The title and the saved path, or `None` when the output already exists.
 pub fn save(
     client: &Client,
     input: &Input,
     settings: &Settings,
-) -> Result<Option<PathBuf>, Box<dyn Error>> {
+) -> Result<Option<(String, PathBuf)>, Box<dyn Error>> {
     match input {
         Input::Video(id) => save_video(client, id, settings),
         Input::Local(path, source) => save_local(path, *source, settings),
@@ -36,7 +36,7 @@ fn save_video(
     client: &Client,
     id: &str,
     settings: &Settings,
-) -> Result<Option<PathBuf>, Box<dyn Error>> {
+) -> Result<Option<(String, PathBuf)>, Box<dyn Error>> {
     let encoding = settings.encoding;
     let audio = client.audio(id, encoding.sources())?;
     let name = format!("{}.{}", filename::sanitize(&audio.title), encoding.ext());
@@ -47,8 +47,8 @@ fn save_video(
 
     let preferred = encoding.sources()[0];
     if audio.source != preferred {
-        progress::note(format!(
-            "note: {}: no {preferred} stream, using {}",
+        progress::info(format!(
+            "{}: no {preferred} stream, using {}",
             url::watch_url(id),
             audio.source
         ));
@@ -68,15 +68,18 @@ fn save_video(
         .join(format!(".{id}-{}.{}", process::id(), audio.source.ext()));
     let bar = progress::download_bar(audio.size, &audio.title);
     let fetched = client.download(&audio.url, audio.size, &stream, &|bytes| bar.inc(bytes));
-    bar.finish_and_clear();
+    if fetched.is_ok() {
+        progress::converting(&bar, encoding.ext());
+    }
     let result = fetched.and_then(|()| {
         write_to(&output, settings.force, |part| {
             encoding.write(audio.source, &stream, part, &tags)
         })
     });
+    bar.finish_and_clear();
     let _ = fs::remove_file(&stream);
 
-    result.map(Some)
+    result.map(|path| Some((audio.title, path)))
 }
 
 /// Remuxes without re-encoding and without tags, since a local file has no title to use.
@@ -84,10 +87,11 @@ fn save_local(
     path: &Path,
     source: Source,
     settings: &Settings,
-) -> Result<Option<PathBuf>, Box<dyn Error>> {
+) -> Result<Option<(String, PathBuf)>, Box<dyn Error>> {
     let encoding = Encoding::remux_of(source);
     let stem = path.file_stem().ok_or("local file has no name")?;
-    let name = format!("{}.{}", stem.to_string_lossy(), encoding.ext());
+    let title = stem.to_string_lossy().into_owned();
+    let name = format!("{title}.{}", encoding.ext());
     let output = settings.output.join(name);
     if skip(&output, settings.force) {
         return Ok(None);
@@ -96,7 +100,7 @@ fn save_local(
     write_to(&output, settings.force, |part| {
         encoding.write(source, path, part, &Tags::default())
     })
-    .map(Some)
+    .map(|path| Some((title, path)))
 }
 
 #[cfg(test)]
@@ -118,8 +122,11 @@ mod tests {
         };
         fs::create_dir_all(&settings.output).unwrap();
         let client = client();
-        let save_local =
-            |path: PathBuf, source| save(&client, &Input::Local(path, source), &settings).unwrap();
+        let save_local = |path: PathBuf, source| {
+            save(&client, &Input::Local(path, source), &settings)
+                .unwrap()
+                .map(|(_, path)| path)
+        };
 
         assert_eq!(
             save_local(dotted.clone(), Source::Opus),

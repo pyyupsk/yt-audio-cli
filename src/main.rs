@@ -9,8 +9,9 @@ mod youtube;
 
 use std::fs;
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
+use std::time::Instant;
 
 use clap::Parser;
 
@@ -20,52 +21,56 @@ use stop::Stopped;
 use youtube::client::Client;
 
 fn main() -> ExitCode {
+    let started = Instant::now();
     let cli = Cli::parse();
     let mut urls = Vec::new();
     if let Some(path) = &cli.batch {
         match fs::read_to_string(path) {
             Ok(text) => urls.extend(inputs::batch_urls(&text)),
             Err(e) => {
-                progress::note(format!("error: {}: {e}", path.display()));
+                progress::error(path.display(), e);
                 return ExitCode::from(2);
             }
         }
     }
     urls.extend(cli.urls.iter().cloned());
     if urls.is_empty() {
-        progress::note("error: no URLs, give them as arguments or with --batch FILE");
+        progress::error("no URLs", "give them as arguments or with --batch FILE");
         return ExitCode::from(2);
     }
 
     if let Err(e) = fs::create_dir_all(&cli.output) {
-        progress::note(format!("error: {}: {e}", cli.output.display()));
+        progress::error(cli.output.display(), e);
         return ExitCode::FAILURE;
     }
 
     let client = Client::new(cli.retry());
     let settings = cli.settings();
-    let failed = AtomicBool::new(false);
+    let saved = AtomicUsize::new(0);
+    let skipped = AtomicUsize::new(0);
+    let failed = AtomicUsize::new(0);
     let mut expanded = Vec::new();
     for input in &urls {
         match inputs::expand(&client, input) {
             Ok(items) => expanded.extend(items),
             Err(e) => {
-                progress::note(format!("error: {input}: {e}"));
-                failed.store(true, Ordering::Relaxed);
+                progress::error(input, e);
+                failed.fetch_add(1, Ordering::Relaxed);
             }
         }
     }
 
     let count = expanded.len();
     let jobs = inputs::unique(expanded);
-    if jobs.len() < count {
-        progress::note(format!("skip: {} duplicate URLs", count - jobs.len()));
+    let duplicates = count - jobs.len();
+    if duplicates > 0 {
+        let s = if duplicates == 1 { "" } else { "s" };
+        progress::skip(format!("{duplicates} duplicate URL{s}"), "");
+        skipped.fetch_add(duplicates, Ordering::Relaxed);
     }
 
     if let Err(e) = stop::listen() {
-        progress::note(format!(
-            "warning: Ctrl-C will not clean up partial files: {e}"
-        ));
+        progress::warn(format!("Ctrl-C will not clean up partial files: {e}"));
     }
     let next = AtomicUsize::new(0);
     thread::scope(|scope| {
@@ -77,12 +82,17 @@ fn main() -> ExitCode {
                     }
 
                     match job::save(&client, input, &settings) {
-                        Ok(Some(path)) => progress::output(path.display()),
-                        Ok(None) => {}
+                        Ok(Some((title, path))) => {
+                            progress::saved(&title, &path);
+                            saved.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Ok(None) => {
+                            skipped.fetch_add(1, Ordering::Relaxed);
+                        }
                         Err(e) if e.is::<Stopped>() => {}
                         Err(e) => {
-                            progress::note(format!("error: {input}: {e}"));
-                            failed.store(true, Ordering::Relaxed);
+                            progress::error(input, e);
+                            failed.fetch_add(1, Ordering::Relaxed);
                         }
                     }
                 }
@@ -90,11 +100,20 @@ fn main() -> ExitCode {
         }
     });
 
-    if stop::requested() {
-        progress::note("stopped by Ctrl-C");
-        return ExitCode::from(130);
-    }
-    if failed.into_inner() {
+    let stopped = stop::requested();
+    let failed = failed.into_inner();
+    progress::summary(
+        &progress::Tally {
+            saved: saved.into_inner(),
+            skipped: skipped.into_inner(),
+            failed,
+        },
+        stopped,
+        started.elapsed(),
+    );
+    if stopped {
+        ExitCode::from(130)
+    } else if failed > 0 {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS

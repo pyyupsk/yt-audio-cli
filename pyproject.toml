@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "yt-audio-cli"
-description = "Save audio from YouTube"
+description = "Save audio from YouTube as Opus, AAC, MP3 or WAV, with no yt-dlp or FFmpeg"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.8"

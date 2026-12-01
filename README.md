@@ -19,6 +19,7 @@ Save audio from YouTube as Opus, AAC, MP3 or WAV, with no yt-dlp or FFmpeg.
 - 🔁 A dropped connection resumes from the last byte
 - 🏷️ Writes the title and channel as tags in Opus and MP3 files
 - 🧹 Ctrl-C deletes the files that did not finish
+- 🎨 Shows a progress bar for each download and a summary line at the end
 - 🌍 Linux, macOS and Windows, on x86_64 and arm64
 
 ## Install
@@ -40,6 +41,8 @@ yt-audio-cli https://youtu.be/E-TVrIwwmpc
 ```
 
 The file goes into the current folder, named after the video title.
+
+Progress, notes and errors go to stderr. If stdout is not a terminal, it gets only the path of each saved file, one per line, so a script can read them. To turn off colors, set `NO_COLOR=1`.
 
 ```sh
 # Several videos, or a whole playlist
