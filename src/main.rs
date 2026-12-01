@@ -26,19 +26,19 @@ fn main() -> ExitCode {
         match fs::read_to_string(path) {
             Ok(text) => urls.extend(inputs::batch_urls(&text)),
             Err(e) => {
-                progress::note(format!("error: {}: {e}", path.display()));
+                progress::error(path.display(), e);
                 return ExitCode::from(2);
             }
         }
     }
     urls.extend(cli.urls.iter().cloned());
     if urls.is_empty() {
-        progress::note("error: no URLs, give them as arguments or with --batch FILE");
+        progress::error("no URLs", "give them as arguments or with --batch FILE");
         return ExitCode::from(2);
     }
 
     if let Err(e) = fs::create_dir_all(&cli.output) {
-        progress::note(format!("error: {}: {e}", cli.output.display()));
+        progress::error(cli.output.display(), e);
         return ExitCode::FAILURE;
     }
 
@@ -50,7 +50,7 @@ fn main() -> ExitCode {
         match inputs::expand(&client, input) {
             Ok(items) => expanded.extend(items),
             Err(e) => {
-                progress::note(format!("error: {input}: {e}"));
+                progress::error(input, e);
                 failed.store(true, Ordering::Relaxed);
             }
         }
@@ -59,13 +59,11 @@ fn main() -> ExitCode {
     let count = expanded.len();
     let jobs = inputs::unique(expanded);
     if jobs.len() < count {
-        progress::note(format!("skip: {} duplicate URLs", count - jobs.len()));
+        progress::skip(format!("{} duplicate URLs", count - jobs.len()), "");
     }
 
     if let Err(e) = stop::listen() {
-        progress::note(format!(
-            "warning: Ctrl-C will not clean up partial files: {e}"
-        ));
+        progress::warn(format!("Ctrl-C will not clean up partial files: {e}"));
     }
     let next = AtomicUsize::new(0);
     thread::scope(|scope| {
@@ -77,11 +75,11 @@ fn main() -> ExitCode {
                     }
 
                     match job::save(&client, input, &settings) {
-                        Ok(Some(path)) => progress::output(path.display()),
+                        Ok(Some((title, path))) => progress::saved(&title, &path),
                         Ok(None) => {}
                         Err(e) if e.is::<Stopped>() => {}
                         Err(e) => {
-                            progress::note(format!("error: {input}: {e}"));
+                            progress::error(input, e);
                             failed.store(true, Ordering::Relaxed);
                         }
                     }
@@ -91,7 +89,7 @@ fn main() -> ExitCode {
     });
 
     if stop::requested() {
-        progress::note("stopped by Ctrl-C");
+        progress::warn("stopped by Ctrl-C");
         return ExitCode::from(130);
     }
     if failed.into_inner() {

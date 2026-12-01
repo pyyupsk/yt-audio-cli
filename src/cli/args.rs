@@ -97,7 +97,7 @@ impl Cli {
         Retry {
             times: self.retries,
             base: Duration::from_secs(1),
-            notify: progress::note,
+            notify: progress::retry,
         }
     }
 }

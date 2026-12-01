@@ -13,10 +13,10 @@ use super::progress;
 pub fn skip(output: &Path, force: bool) -> bool {
     let skip = !force && output.exists() && !claimed().contains(output);
     if skip {
-        progress::note(format!(
-            "skip: {} already exists, use --force to replace it",
-            output.display()
-        ));
+        progress::skip(
+            output.display(),
+            "already exists, use --force to replace it",
+        );
     }
 
     skip

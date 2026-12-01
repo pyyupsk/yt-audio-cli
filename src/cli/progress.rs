@@ -1,18 +1,82 @@
 use std::fmt::Display;
+use std::path::Path;
 use std::sync::LazyLock;
 
-use console::Term;
+use console::{Term, style};
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 
 static BARS: LazyLock<MultiProgress> = LazyLock::new(MultiProgress::new);
 
 /// Prints a line to stderr above the progress bars.
-pub fn note(line: impl Display) {
+fn note(line: impl Display) {
     BARS.suspend(|| eprintln!("{line}"));
 }
 
-/// Prints a line to stdout above the progress bars.
-pub fn output(line: impl Display) {
+/// A dim detail after the subject, or nothing when it is empty.
+fn detail(text: impl Display) -> String {
+    let text = text.to_string();
+    if text.is_empty() {
+        text
+    } else {
+        format!(" {}", style(text).dim().for_stderr())
+    }
+}
+
+pub fn error(subject: impl Display, why: impl Display) {
+    note(format!(
+        "{} {}{}",
+        style("✖").red().for_stderr(),
+        style(subject).red().for_stderr(),
+        detail(why)
+    ));
+}
+
+pub fn skip(subject: impl Display, why: impl Display) {
+    note(format!(
+        "{} {} {}{}",
+        style("○").yellow().for_stderr(),
+        style("skip").yellow().for_stderr(),
+        style(subject).cyan().for_stderr(),
+        detail(why)
+    ));
+}
+
+pub fn info(line: impl Display) {
+    note(format!(
+        "{} {}",
+        style("ℹ").blue().for_stderr(),
+        style(line).dim().for_stderr()
+    ));
+}
+
+pub fn warn(line: impl Display) {
+    note(format!(
+        "{} {}",
+        style("⚠").yellow().for_stderr(),
+        style(line).yellow().for_stderr()
+    ));
+}
+
+pub fn retry(line: String) {
+    note(format!(
+        "{} {}",
+        style("↻").yellow().for_stderr(),
+        style(line).yellow().for_stderr()
+    ));
+}
+
+/// Scripts read the saved paths from stdout, so a pipe gets the bare path.
+pub fn saved(title: &str, path: &Path) {
+    let line = if Term::stdout().is_term() {
+        format!(
+            "{} {title} {} {}",
+            style("✔").green(),
+            style("→").dim(),
+            style(path.display()).cyan()
+        )
+    } else {
+        path.display().to_string()
+    };
     BARS.suspend(|| println!("{line}"));
 }
 

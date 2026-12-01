@@ -65,14 +65,14 @@ pub fn expand(client: &Client, text: &str) -> Result<Vec<Input>, Box<dyn Error>>
 
     if url::is_mix(list) {
         let video = video.ok_or("YouTube Mixes are not supported, use a video or playlist URL")?;
-        progress::note(format!(
-            "note: {text}: saving only the video, YouTube Mixes are not supported"
+        progress::info(format!(
+            "{text}: saving only the video, YouTube Mixes are not supported"
         ));
         return Ok(vec![video]);
     }
 
     let ids = client.playlist(list)?;
-    progress::note(format!("playlist {list}: {} videos", ids.len()));
+    progress::info(format!("playlist {list}: {} videos", ids.len()));
 
     Ok(ids.into_iter().map(Input::Video).collect())
 }
