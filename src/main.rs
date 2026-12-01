@@ -62,8 +62,11 @@ fn main() -> ExitCode {
 
     let count = expanded.len();
     let jobs = inputs::unique(expanded);
-    if jobs.len() < count {
-        progress::skip(format!("{} duplicate URLs", count - jobs.len()), "");
+    let duplicates = count - jobs.len();
+    if duplicates > 0 {
+        let s = if duplicates == 1 { "" } else { "s" };
+        progress::skip(format!("{duplicates} duplicate URL{s}"), "");
+        skipped.fetch_add(duplicates, Ordering::Relaxed);
     }
 
     if let Err(e) = stop::listen() {
