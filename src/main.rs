@@ -16,14 +16,36 @@ use std::time::Instant;
 use clap::Parser;
 
 use cli::args::Cli;
-use cli::{inputs, job, progress};
+use cli::{inputs, job, progress, prompt};
 use stop::Stopped;
 use youtube::client::Client;
 
 fn main() -> ExitCode {
+    let mut cli = Cli::parse();
+    if !prompt::wanted() {
+        return run(&cli, Vec::new());
+    }
+
+    let urls = match prompt::ask_urls() {
+        Ok(urls) => urls,
+        Err(e) => {
+            progress::error("stdin", e);
+            return ExitCode::from(2);
+        }
+    };
+    if let Some(dir) = prompt::downloads().filter(|_| !urls.is_empty()) {
+        progress::info(format!("saving to {}", dir.display()));
+        cli.output = dir;
+    }
+    let code = run(&cli, urls);
+    if cfg!(windows) {
+        prompt::wait_for_enter();
+    }
+    code
+}
+
+fn run(cli: &Cli, mut urls: Vec<String>) -> ExitCode {
     let started = Instant::now();
-    let cli = Cli::parse();
-    let mut urls = Vec::new();
     if let Some(path) = &cli.batch {
         match fs::read_to_string(path) {
             Ok(text) => urls.extend(inputs::batch_urls(&text)),

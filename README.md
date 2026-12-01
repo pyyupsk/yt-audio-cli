@@ -26,6 +26,22 @@ Save audio from YouTube as Opus, AAC, MP3 or WAV, with no yt-dlp or FFmpeg.
 
 ## Install
 
+On macOS or Linux, open Terminal and paste:
+
+```sh
+curl -fsSL https://fasu.dev/yt-audio-cli.sh | sh
+```
+
+On Windows, open PowerShell and paste:
+
+```powershell
+irm https://fasu.dev/yt-audio-cli.ps1 | iex
+```
+
+The script checks the download against the release `SHA256SUMS` and installs the program for your user only, with no admin rights. It puts the program in `~/.local/bin` (on Windows, `%LOCALAPPDATA%\Programs\yt-audio-cli`) and adds that folder to your PATH. When it finishes, open a new terminal.
+
+If you already use one of these tools, you can install with it instead:
+
 ```sh
 uv tool install yt-audio-cli          # or: pipx install yt-audio-cli
 npm install -g @pyyupsk/yt-audio-cli  # or: pnpm add -g, bun add -g
@@ -43,6 +59,8 @@ yt-audio-cli https://youtu.be/E-TVrIwwmpc
 ```
 
 The file goes into the current folder, named after the video title.
+
+If you run `yt-audio-cli` with nothing after it, or double-click it on Windows, it asks you to paste a URL. It then saves the file to your Downloads folder.
 
 Progress, notes and errors go to stderr. If stdout is not a terminal, it gets only the path of each saved file, one per line, so a script can read them. To turn off colors, set `NO_COLOR=1`.
 
