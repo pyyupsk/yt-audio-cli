@@ -10,6 +10,8 @@ Save audio from YouTube as Opus, AAC, MP3 or WAV, with no yt-dlp or FFmpeg.
 
 [📝 Changelog](https://github.com/pyyupsk/yt-audio-cli/releases) · [🐛 Issues](https://github.com/pyyupsk/yt-audio-cli/issues)
 
+![yt-audio-cli saves a 6-video playlist as MP3](https://raw.githubusercontent.com/pyyupsk/yt-audio-cli/main/docs/demo.gif)
+
 ## Features
 
 - 📦 One binary. It needs no Python, yt-dlp or FFmpeg
