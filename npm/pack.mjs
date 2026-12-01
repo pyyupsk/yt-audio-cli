@@ -48,7 +48,7 @@ write(
   join(out, "main"),
   {
     name,
-    description: "Save audio from YouTube",
+    description: "Save audio from YouTube as Opus, AAC, MP3 or WAV, with no yt-dlp or FFmpeg",
     ...common,
     bin: { "yt-audio-cli": "bin/yt-audio-cli.js" },
     engines: { node: ">=18" },
