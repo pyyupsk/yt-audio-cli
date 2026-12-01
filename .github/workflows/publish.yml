@@ -197,24 +197,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # changelogithub reads the commits since the last tag
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: build-*
           path: binaries
           merge-multiple: true
       - run: .github/scripts/archive.sh binaries archives
-      - name: Create the release, or update its files on a rerun
+      # changelogithub updates the release if it exists, so a rerun is safe.
+      - name: Create the release with its notes and files
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          npm_config_ignore_scripts: true
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" archives/* --clobber
-          else
-            flags=()
-            case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease) ;; esac
-            gh release create "$GITHUB_REF_NAME" archives/* --verify-tag --generate-notes "${flags[@]}"
-          fi
+          npx -y changelogithub@15.0.5
+          gh release upload "$GITHUB_REF_NAME" archives/* --clobber
 
   installs:
     if: startsWith(github.ref, 'refs/tags/v')
