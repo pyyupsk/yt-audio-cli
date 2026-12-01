@@ -1,4 +1,4 @@
-use std::fmt::{self, Display};
+use std::fmt::{self, Display, Write as _};
 use std::path::Path;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -57,6 +57,49 @@ pub fn warn(line: impl Display) {
         style("⚠").yellow().for_stderr(),
         style(line).yellow().for_stderr()
     ));
+}
+
+pub struct Tally {
+    pub saved: usize,
+    pub skipped: usize,
+    pub failed: usize,
+}
+
+/// The last line of a run, such as `Done in 1.4s · 1 saved · 1 skipped`.
+pub fn summary(tally: &Tally, stopped: bool, took: Duration) {
+    let head = if stopped {
+        style("Stopped").yellow().bold()
+    } else if tally.failed > 0 {
+        style("Failed").red().bold()
+    } else {
+        style("Done").green().bold()
+    };
+    let dot = style(" ·").dim().for_stderr();
+    let mut line = format!(
+        "{} {}",
+        head.for_stderr(),
+        style(format!("in {}", seconds(took))).dim().for_stderr()
+    );
+    for (count, word, color) in [
+        (tally.saved, "saved", console::Color::Green),
+        (tally.skipped, "skipped", console::Color::Yellow),
+        (tally.failed, "failed", console::Color::Red),
+    ] {
+        if count > 0 {
+            let part = style(format!("{count} {word}")).fg(color).for_stderr();
+            let _ = write!(line, "{dot} {part}");
+        }
+    }
+    note(format!("\n{line}"));
+}
+
+fn seconds(took: Duration) -> String {
+    let secs = took.as_secs();
+    if secs < 60 {
+        format!("{:.1}s", took.as_secs_f64())
+    } else {
+        format!("{}m {}s", secs / 60, secs % 60)
+    }
 }
 
 pub fn retry(line: String) {
@@ -119,4 +162,15 @@ pub fn converting(bar: &ProgressBar, ext: &str) {
         .tick_chars(SPINNER);
     bar.set_style(style);
     bar.set_prefix(format!("converting to {ext}…"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shows_minutes_past_one_minute() {
+        assert_eq!(seconds(Duration::from_millis(1_420)), "1.4s");
+        assert_eq!(seconds(Duration::from_secs(65)), "1m 5s");
+    }
 }

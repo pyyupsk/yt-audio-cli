@@ -9,8 +9,9 @@ mod youtube;
 
 use std::fs;
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
+use std::time::Instant;
 
 use clap::Parser;
 
@@ -20,6 +21,7 @@ use stop::Stopped;
 use youtube::client::Client;
 
 fn main() -> ExitCode {
+    let started = Instant::now();
     let cli = Cli::parse();
     let mut urls = Vec::new();
     if let Some(path) = &cli.batch {
@@ -44,14 +46,16 @@ fn main() -> ExitCode {
 
     let client = Client::new(cli.retry());
     let settings = cli.settings();
-    let failed = AtomicBool::new(false);
+    let saved = AtomicUsize::new(0);
+    let skipped = AtomicUsize::new(0);
+    let failed = AtomicUsize::new(0);
     let mut expanded = Vec::new();
     for input in &urls {
         match inputs::expand(&client, input) {
             Ok(items) => expanded.extend(items),
             Err(e) => {
                 progress::error(input, e);
-                failed.store(true, Ordering::Relaxed);
+                failed.fetch_add(1, Ordering::Relaxed);
             }
         }
     }
@@ -75,12 +79,17 @@ fn main() -> ExitCode {
                     }
 
                     match job::save(&client, input, &settings) {
-                        Ok(Some((title, path))) => progress::saved(&title, &path),
-                        Ok(None) => {}
+                        Ok(Some((title, path))) => {
+                            progress::saved(&title, &path);
+                            saved.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Ok(None) => {
+                            skipped.fetch_add(1, Ordering::Relaxed);
+                        }
                         Err(e) if e.is::<Stopped>() => {}
                         Err(e) => {
                             progress::error(input, e);
-                            failed.store(true, Ordering::Relaxed);
+                            failed.fetch_add(1, Ordering::Relaxed);
                         }
                     }
                 }
@@ -88,11 +97,20 @@ fn main() -> ExitCode {
         }
     });
 
-    if stop::requested() {
-        progress::warn("stopped by Ctrl-C");
-        return ExitCode::from(130);
-    }
-    if failed.into_inner() {
+    let stopped = stop::requested();
+    let failed = failed.into_inner();
+    progress::summary(
+        &progress::Tally {
+            saved: saved.into_inner(),
+            skipped: skipped.into_inner(),
+            failed,
+        },
+        stopped,
+        started.elapsed(),
+    );
+    if stopped {
+        ExitCode::from(130)
+    } else if failed > 0 {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
