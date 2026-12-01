@@ -32,14 +32,6 @@ impl Encoding {
         }
     }
 
-    /// The encoding a local file turns into without re-encoding.
-    pub fn remux_of(source: Source) -> Self {
-        match source {
-            Source::Opus => Encoding::Opus,
-            Source::Aac => Encoding::Aac,
-        }
-    }
-
     /// AAC in ADTS and WAV have no place for tags.
     pub fn write(
         self,
@@ -52,7 +44,9 @@ impl Encoding {
             (Encoding::Opus, Source::Opus) => webm::to_opus(input, output, tags),
             (Encoding::Opus, Source::Aac) => opus::encode(source.decoder(input)?, output, tags),
             (Encoding::Aac, Source::Aac) => mp4::to_aac(input, output),
-            (Encoding::Aac, Source::Opus) => Err("AAC output needs the AAC stream".into()),
+            (Encoding::Aac, Source::Opus) => {
+                Err("AAC output needs an AAC source, such as a .m4a file".into())
+            }
             (Encoding::Mp3 { kbps }, _) => mp3::encode(source.decoder(input)?, output, kbps, tags),
             (Encoding::Wav, _) => pcm::to_wav(source.decoder(input)?, output),
         }
