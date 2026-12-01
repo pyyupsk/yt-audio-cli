@@ -82,7 +82,8 @@ jobs:
         run: |
           bin=$(ls dist/yt-audio-cli-${{ matrix.target }}*)
           "$bin" --version
-          "$bin" -o out tests/fixtures/alarm.webm tests/fixtures/alarm.m4a
+          "$bin" -o out tests/fixtures/alarm.webm
+          "$bin" -f aac -o out tests/fixtures/alarm.m4a
           ls out/alarm.opus out/alarm.aac
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -258,5 +259,6 @@ jobs:
           yt-audio-cli --version
       - name: Convert a file
         run: |
-          yt-audio-cli -o out tests/fixtures/alarm.webm tests/fixtures/alarm.m4a
+          yt-audio-cli -o out tests/fixtures/alarm.webm
+          yt-audio-cli -f aac -o out tests/fixtures/alarm.m4a
           ls out/alarm.opus out/alarm.aac

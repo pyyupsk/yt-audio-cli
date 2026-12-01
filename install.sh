@@ -17,14 +17,19 @@ fail() {
   exit 1
 }
 
+# GitHub sometimes answers with an odd error code that curl does not retry, so try 3 times.
 download() {
-  if command -v curl >/dev/null 2>&1; then
-    curl -fsSL --retry 3 -o "$2" "$1"
-  elif command -v wget >/dev/null 2>&1; then
-    wget -q -O "$2" "$1"
-  else
-    fail "curl or wget is needed"
-  fi
+  for attempt in 1 2 3; do
+    if command -v curl >/dev/null 2>&1; then
+      curl -fsSL -o "$2" "$1" && return 0
+    elif command -v wget >/dev/null 2>&1; then
+      wget -q -O "$2" "$1" && return 0
+    else
+      fail "curl or wget is needed"
+    fi
+    sleep "$attempt"
+  done
+  return 1
 }
 
 sha256() {
